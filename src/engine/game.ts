@@ -141,6 +141,13 @@ export interface HandOverSummary {
   dealerKept: boolean;
 }
 
+export interface FreshDiscardStreak {
+  tile: StandardTileId;
+  firstSeat: SeatIndex;
+  count: number; // 1, 2, or 3 consecutive discards of a fresh (never previously seen) tile
+  expectedNextSeat: SeatIndex;
+}
+
 export interface TableLogEntry {
   id: number;
   text: string;
@@ -165,6 +172,7 @@ export interface GameState {
   discardsAfterTing: StandardTileId[];
   pendingClaim: PendingClaimPrompt | null;
   pendingFlowerWin: PendingFlowerWin | null;
+  freshDiscardStreak: FreshDiscardStreak | null;
   swapState: SwapPhaseState | null;
   lastReceivedSwapTiles: StandardTileId[];
   laDebts: LaDebt[];
@@ -238,6 +246,7 @@ export function buildCoachContext(state: GameState, seat: SeatIndex, overrideSty
     wallRemaining: state.wall.length,
     totalTableDiscards: state.totalTableDiscards,
     allTableDiscardsAfterTing: state.discardsAfterTing,
+    freshDiscardStreak: state.freshDiscardStreak,
     visibleCounts: buildVisibleCounts(state, seat),
     config: state.config,
     botStyle: overrideStyle ?? p.botStyle,
@@ -274,6 +283,7 @@ function cloneState(state: GameState): GameState {
         }
       : null,
     pendingFlowerWin: state.pendingFlowerWin ? { ...state.pendingFlowerWin } : null,
+    freshDiscardStreak: state.freshDiscardStreak ? { ...state.freshDiscardStreak } : null,
     swapState: state.swapState
       ? {
           ...state.swapState,
@@ -298,6 +308,26 @@ function payInstantCashAll(state: GameState, winner: SeatIndex, perOpponentFaan:
     }
   }
   pushLog(state, `💰 ${state.players[winner].name}【${label}】現金獎！每家即時付 ${perOpponentFaan} 番（共 +${perOpponentFaan * 3}）`, 'cash');
+}
+
+function payInstantPenaltyAll(state: GameState, payer: SeatIndex, perRecipientFaan: number, logText: string) {
+  if (!state.config.enableInstantCash || perRecipientFaan <= 0) return;
+  for (const p of state.players) {
+    if (p.seat === payer) {
+      p.score -= perRecipientFaan * 3;
+    } else {
+      p.score += perRecipientFaan;
+    }
+  }
+  pushLog(state, logText, 'cash');
+}
+
+function isTileFreshOnTable(state: GameState, tile: StandardTileId): boolean {
+  for (const pl of state.players) {
+    if (pl.discardHistory.includes(tile)) return false;
+    if (pl.melds.some((m) => m.tiles.includes(tile))) return false;
+  }
+  return true;
 }
 
 function payPendingFlowerWinCash(state: GameState, pfw: PendingFlowerWin) {
@@ -555,6 +585,7 @@ export function createNewHand(params?: {
     discardsAfterTing: [],
     pendingClaim: null,
     pendingFlowerWin: null,
+    freshDiscardStreak: null,
     swapState: null,
     lastReceivedSwapTiles: [],
     laDebts,
@@ -1224,6 +1255,10 @@ export function executeDiscard(
     p.permanentlyPassedAfterTing = true;
   }
 
+  // Check freshness BEFORE pushing to discardHistory (for 跟打/圍打 cash rule)
+  const tileWasFresh = isTileFreshOnTable(state, tile);
+  const prevStreak = state.freshDiscardStreak;
+
   const idx = p.concealed.indexOf(tile);
   if (idx < 0) return state;
   p.concealed.splice(idx, 1);
@@ -1245,6 +1280,52 @@ export function executeDiscard(
     // Once a Ting player discards again without winning, 一發 expires!
     if (p.declaredTing) p.yiFaEligible = false;
     pushLog(state, `${p.name} 打出 ${TILE_SHORT_ZH[tile]}`, 'info');
+  }
+
+  // Resolve or update 3-in-a-row fresh-tile follow cash rule (跟打/圍打):
+  // - 3 consecutive players discard the same FRESH tile -> 4th player MUST follow or pay 5 to everyone;
+  //   if 4th player follows -> 1st player pays 5 to everyone!
+  const nextSeatExpected = ((seat + 1) % 4) as SeatIndex;
+  const genDaFaan = getFaanValue('cash_gen_da', state.config);
+  if (prevStreak && prevStreak.count === 3 && prevStreak.expectedNextSeat === seat) {
+    state.freshDiscardStreak = null;
+    if (tile === prevStreak.tile) {
+      const firstPlayer = state.players[prevStreak.firstSeat];
+      payInstantPenaltyAll(
+        state,
+        prevStreak.firstSeat,
+        genDaFaan,
+        `💸 四家跟打生張【${TILE_SHORT_ZH[tile]}】！首家 ${firstPlayer.name} 賠三家各 ${genDaFaan} 番（共 -${genDaFaan * 3}）`,
+      );
+    } else {
+      payInstantPenaltyAll(
+        state,
+        seat,
+        genDaFaan,
+        `💸 三家圍打【${TILE_SHORT_ZH[prevStreak.tile]}】斷纜！${p.name} 未能跟打，賠三家各 ${genDaFaan} 番（共 -${genDaFaan * 3}）`,
+      );
+      if (tileWasFresh) {
+        state.freshDiscardStreak = { tile, firstSeat: seat, count: 1, expectedNextSeat: nextSeatExpected };
+      }
+    }
+  } else if (prevStreak && prevStreak.expectedNextSeat === seat && tile === prevStreak.tile && prevStreak.count < 3) {
+    const newCount = prevStreak.count + 1;
+    state.freshDiscardStreak = {
+      ...prevStreak,
+      count: newCount,
+      expectedNextSeat: nextSeatExpected,
+    };
+    if (newCount === 3 && state.config.enableInstantCash && genDaFaan > 0) {
+      pushLog(
+        state,
+        `🔥 三家連打生張【${TILE_SHORT_ZH[tile]}】！${state.players[nextSeatExpected].name} 須跟打否則賠三家各 ${genDaFaan} 番`,
+        'alert',
+      );
+    }
+  } else if (tileWasFresh) {
+    state.freshDiscardStreak = { tile, firstSeat: seat, count: 1, expectedNextSeat: nextSeatExpected };
+  } else {
+    state.freshDiscardStreak = null;
   }
 
   state.totalTableDiscards++;
@@ -1406,6 +1487,7 @@ function applyClaimToSeat(
   state.anyMeldOrKongOccurred = true;
   state.players.forEach((pl) => { pl.yiFaEligible = false; });
   state.pendingClaim = null;
+  state.freshDiscardStreak = null; // Claiming a discard breaks any consecutive follow streak
 
   if (opt.kind === 'pung') {
     for (let k = 0; k < 2; k++) {

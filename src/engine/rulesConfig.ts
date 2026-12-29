@@ -149,6 +149,7 @@ export const FAAN_CATALOG: readonly FaanRuleDef[] = [
   // === 現金獎 ===
   { id: 'cash_yi_tai_hua', name: '一台花', category: '現金獎', defaultFaan: 5, description: '集齊全四季（春夏秋冬）或全花牌（梅蘭菊竹），需於打牌前且成功補花，每家即時付5番', isCashBonus: true },
   { id: 'cash_an_gang', name: '暗槓現金獎', category: '現金獎', defaultFaan: 5, description: '開暗槓且牌牆有牌可補，每家即時付5番', isCashBonus: true },
+  { id: 'cash_gen_da', name: '跟打 / 圍打', category: '現金獎', defaultFaan: 5, description: '生張連續三家同打：第四家跟打則首家賠三家各5番；不能跟打則第四家賠三家各5番', isCashBonus: true },
   { id: 'cash_qi_qiang_yi', name: '七搶一', category: '現金獎', defaultFaan: 30, description: '摸齊七隻花牌搶奪第八花牌者，補牌打出後完結該局，計30番', isCashBonus: true },
   { id: 'cash_ba_xian_guo_hai', name: '八仙過海', category: '現金獎', defaultFaan: 40, description: '一人摸齊全八隻花牌，補牌打出後完結該局，計40番', isCashBonus: true },
 

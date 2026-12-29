@@ -170,6 +170,8 @@ export const TableView: React.FC<TableViewProps> = ({
     else if (last.text.includes(' 碰【')) { label = '碰！'; tone = 'emerald'; }
     else if (last.text.includes(' 上【')) { label = '上！'; tone = 'cyan'; }
     else if (last.text.includes('一台花')) { label = '一台花！'; tone = 'gold'; }
+    else if (last.text.includes('四家跟打生張')) { label = '四家跟打！'; tone = 'rose'; }
+    else if (last.text.includes('三家圍打')) { label = '圍打賠三家！'; tone = 'rose'; }
     else if (last.text.includes('八仙過海')) { label = '八仙過海！'; tone = 'gold'; }
     else if (last.text.includes('七搶一')) { label = '七搶一！'; tone = 'gold'; }
 
@@ -1078,6 +1080,21 @@ export const TableView: React.FC<TableViewProps> = ({
                 {/* Hero Open Melds & Flowers on bottom-right just like Mahjong Soul */}
                 {renderMeldsAndFlowers(p0, 'right')}
               </div>
+
+              {/* 3-in-a-row fresh-tile follow warning banner (跟打 / 圍打) */}
+              {isHumanTurn &&
+                config.enableInstantCash &&
+                gameState.freshDiscardStreak?.count === 3 &&
+                gameState.freshDiscardStreak.expectedNextSeat === 0 && (
+                  <div className="rounded-xl bg-rose-950/80 border border-rose-400/70 px-3 py-1.5 text-xs text-rose-100 font-bold flex items-center justify-between gap-2 shadow-lg">
+                    <span>
+                      {human.concealed.includes(gameState.freshDiscardStreak.tile)
+                        ? `🔥 三家連打生張【${TILE_SHORT_ZH[gameState.freshDiscardStreak.tile]}】！跟打可向首家收 5 番，不跟賠三家各 5 番！`
+                        : `💸 三家連打生張【${TILE_SHORT_ZH[gameState.freshDiscardStreak.tile]}】！手牌無此張，打出他張將賠三家各 5 番`}
+                    </span>
+                    <MahjongTile tile={gameState.freshDiscardStreak.tile} size="xs" variant="flat" highlighted="danger" />
+                  </div>
+                )}
 
               {/* Pre-Hand Tile Swap Control Panel (換牌制: 1st mandatory, 2nd decided by 莊家) */}
               {gameState.phase === 'await_swap' && gameState.swapState && (

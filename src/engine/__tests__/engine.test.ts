@@ -1446,5 +1446,100 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
     });
     expect(recDaiYao.strategyLabelZh).toContain('帶么');
     expect(recDaiYao.tiles.sort()).toEqual(['suo-4', 'tong-5', 'wan-5']);
+
+    // Balanced 6-tile swap on a normal mixed hand: protects melds/搭子 and mixes 么九/字 with isolated 中張 instead of dumping 5+ pure 么九/字
+    const mixedHand = parseHandNotation('234m 789p 22s 9m 14p 5s 123z');
+    const recMixed = recommendSwapTiles({
+      concealed16: mixedHand,
+      swapCount: 6,
+      seatWind: 0,
+      roundWind: 'east',
+      revealedFlowers: [],
+    });
+    const outTermHon = recMixed.tiles.filter(
+      (t) => !t.includes('-') || t.endsWith('-1') || t.endsWith('-9'),
+    ).length;
+    const outMid = recMixed.tiles.filter((t) => /-(4|5|6)$/.test(t)).length;
+    expect(outTermHon).toBeGreaterThanOrEqual(2);
+    expect(outTermHon).toBeLessThanOrEqual(4);
+    expect(outMid).toBeGreaterThanOrEqual(1);
+    expect(recMixed.tiles).not.toContain('wan-3');
+    expect(recMixed.tiles).not.toContain('tong-8');
+    expect(recMixed.tiles).not.toContain('suo-2');
+  });
+
+  it('fresh-tile 3-in-a-row follow penalty (跟打/圍打): 4th fails => 4th pays 5 each; 4th follows => 1st pays 5 each; non-fresh ignored', () => {
+    const cfg = { ...DEFAULT_RULES_CONFIG, enableTileSwap: false, enableInstantCash: true };
+
+    // Case 1: Seat 3, 0, 1 play fresh 發 (green); Seat 2 CANNOT follow (plays suo-9) -> Seat 2 pays 5 to each (-15, others +5)
+    const s1 = createNewHand({ config: cfg, seed: 910 });
+    s1.activeSeat = 3;
+    s1.phase = 'await_discard';
+    s1.players[3].concealed = parseHandNotation('6z 13579m 2468p 1357s 12z').slice(0, 17);
+    s1.players[0].concealed = parseHandNotation('6z 13579m 2468p 1357s 2z');
+    s1.players[1].concealed = parseHandNotation('6z 13579m 2468p 1357s 3z');
+    s1.players[2].concealed = parseHandNotation('9s 13579m 2468p 135s 45z');
+    s1.wall = [
+      { uid: 'east#1', id: 'east' },
+      { uid: 'south#2', id: 'south' },
+      { uid: 'west#3', id: 'west' },
+      { uid: 'north#4', id: 'north' },
+    ];
+    let st = executeDiscard(s1, 3, 'green', false); // 1st: seat 3
+    expect(st.freshDiscardStreak?.count).toBe(1);
+    st = executeDiscard(st, 0, 'green', false); // 2nd: seat 0
+    expect(st.freshDiscardStreak?.count).toBe(2);
+    st = executeDiscard(st, 1, 'green', false); // 3rd: seat 1
+    expect(st.freshDiscardStreak?.count).toBe(3);
+    st = executeDiscard(st, 2, 'suo-9', false); // 4th: seat 2 fails to follow!
+    expect(st.players[2].score).toBe(-15);
+    expect(st.players[3].score).toBe(5);
+    expect(st.players[0].score).toBe(5);
+    expect(st.players[1].score).toBe(5);
+
+    // Case 2: Seat 2 DOES follow with the 4th 發 -> 1st player (Seat 3) pays 5 to each (-15, others +5)!
+    const s2 = createNewHand({ config: cfg, seed: 911 });
+    s2.activeSeat = 3;
+    s2.phase = 'await_discard';
+    s2.players[3].concealed = parseHandNotation('6z 13579m 2468p 1357s 12z').slice(0, 17);
+    s2.players[0].concealed = parseHandNotation('6z 13579m 2468p 1357s 2z');
+    s2.players[1].concealed = parseHandNotation('6z 13579m 2468p 1357s 3z');
+    s2.players[2].concealed = parseHandNotation('6z 13579m 2468p 1357s 4z');
+    s2.wall = [
+      { uid: 'east#1', id: 'east' },
+      { uid: 'south#2', id: 'south' },
+      { uid: 'west#3', id: 'west' },
+      { uid: 'north#4', id: 'north' },
+    ];
+    let st2 = executeDiscard(s2, 3, 'green', false);
+    st2 = executeDiscard(st2, 0, 'green', false);
+    st2 = executeDiscard(st2, 1, 'green', false);
+    st2 = executeDiscard(st2, 2, 'green', false); // 4th follows!
+    expect(st2.players[3].score).toBe(-15);
+    expect(st2.players[0].score).toBe(5);
+    expect(st2.players[1].score).toBe(5);
+    expect(st2.players[2].score).toBe(5);
+
+    // Case 3: Non-fresh tile (green was ALREADY discarded earlier) -> does NOT trigger streak or penalty!
+    const s3 = createNewHand({ config: cfg, seed: 912 });
+    s3.activeSeat = 3;
+    s3.phase = 'await_discard';
+    s3.players[1].discardHistory = ['green']; // NOT fresh!
+    s3.players[3].concealed = parseHandNotation('6z 13579m 2468p 1357s 12z').slice(0, 17);
+    s3.players[0].concealed = parseHandNotation('6z 13579m 2468p 1357s 2z');
+    s3.players[1].concealed = parseHandNotation('6z 13579m 2468p 1357s 3z');
+    s3.players[2].concealed = parseHandNotation('9s 13579m 2468p 135s 45z');
+    s3.wall = [
+      { uid: 'east#1', id: 'east' },
+      { uid: 'south#2', id: 'south' },
+      { uid: 'west#3', id: 'west' },
+      { uid: 'north#4', id: 'north' },
+    ];
+    let st3 = executeDiscard(s3, 3, 'green', false);
+    expect(st3.freshDiscardStreak).toBeNull();
+    st3 = executeDiscard(st3, 0, 'green', false);
+    st3 = executeDiscard(st3, 1, 'green', false);
+    st3 = executeDiscard(st3, 2, 'suo-9', false);
+    expect(st3.players.every((p) => p.score === 0)).toBe(true);
   });
 });

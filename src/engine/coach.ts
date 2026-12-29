@@ -77,6 +77,7 @@ export interface CoachContext {
   wallRemaining: number;
   totalTableDiscards: number;
   allTableDiscardsAfterTing?: readonly StandardTileId[];
+  freshDiscardStreak?: { tile: StandardTileId; count: number; expectedNextSeat: SeatIndex } | null;
   visibleCounts: Uint8Array; // all visible tiles (hero hand + all melds + all discards)
   config?: RulesConfig;
   botStyle?: BotStyle;
@@ -687,10 +688,32 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
     // Opportunity cost of folding when NOT tenpai: avoiding deal-in is worth even more if wall is shallow
     const defenseCost = safety.expectedDealInLoss * defenseMultiplier * (ctx.wallRemaining <= 24 ? 1.25 : 1.0);
 
+    // Fresh-tile 3-in-a-row follow cash rule (跟打/圍打):
+    // - Count === 3 (hero is 4th player): following avoids -15 penalty AND earns +5 from 1st player (+20 cash swing!)
+    // - Count === 2 (hero is 3rd player): following earns +5 cash whether 4th player follows or not!
+    let genDaCashEv = 0;
+    let genDaTag = '';
+    if (
+      config.enableInstantCash &&
+      ctx.freshDiscardStreak &&
+      ctx.freshDiscardStreak.expectedNextSeat === ctx.heroSeat &&
+      ctx.freshDiscardStreak.tile === tile
+    ) {
+      const genDaFaan = getFaanValue('cash_gen_da', config);
+      if (ctx.freshDiscardStreak.count === 3 && genDaFaan > 0) {
+        genDaCashEv = genDaFaan * 4 * 0.9; // +18 EV swing (+5 gain vs -15 loss)
+        genDaTag = `跟打避賠(+${genDaFaan * 4})`;
+      } else if (ctx.freshDiscardStreak.count === 2 && genDaFaan > 0) {
+        genDaCashEv = genDaFaan * 0.85; // guaranteed +5 cash unless claimed
+        genDaTag = `三連跟打(+${genDaFaan})`;
+      }
+    }
+
     // Slight shape preference bonus for flexible center tiles & keeping pairs when appropriate
-    const netEv = Number((offenseEv - defenseCost).toFixed(2));
+    const netEv = Number((offenseEv - defenseCost + genDaCashEv).toFixed(2));
 
     const tags: string[] = [];
+    if (genDaTag) tags.push(genDaTag);
     if (isAllFuritenTenpai) tags.push('振聽(不可胡)');
     else if (uke.shanten === 0) tags.push(`聽牌 (${effectiveUkeireCount}張)`);
     else tags.push(`${uke.shanten}向聽 · ${uke.totalRemaining}張`);
@@ -1274,7 +1297,12 @@ export function recommendSwapTiles(params: {
       bonusKept: (keptCounts, keptTiles) => {
         const sh = standardShanten16(keptCounts, 0);
         const noHonors = keptTiles.every((t) => !isHonorTile(t));
-        return (10 - sh) * 3.0 + (revealedFlowers.length === 0 && noHonors ? 3.2 : 0);
+        const allMiddle = keptTiles.every((t) => !isTerminalOrHonor(t));
+        return (
+          (10 - sh) * 3.0 +
+          (revealedFlowers.length === 0 && noHonors ? 3.2 : 0) +
+          (allMiddle ? 2.0 : 0)
+        );
       },
     },
     // 2. Pairs / 八面聽嚦咕嚦咕 (60番) / 對對胡 (30番) — only when already pair-heavy (5+ pairs/triplets)!
@@ -1302,8 +1330,8 @@ export function recommendSwapTiles(params: {
   ];
 
   // 2b. 混帶么 (20) / 全帶么 (40) / 花么九 (30+30):
-  // Real human players heavily pass 1/9 terminals & honor tiles, so keeping a strong 帶么 skeleton
-  // and dumping 4/5/6 middle tiles is a realistic high-EV swap attack direction!
+  // Real human players heavily pass 1/9 terminals & honor tiles, so keeping a genuine 帶么 skeleton
+  // (8+ terminals/honors and 12+ 1-3/7-9/honor tiles) and dumping 4/5/6 middle tiles is a realistic attack route!
   let rawTermHonor = 0;
   let rawDaiYaoFit = 0; // tiles that can belong to 帶么 groups: 1,2,3,7,8,9 or honors
   for (const t of concealed16) {
@@ -1315,7 +1343,7 @@ export function recommendSwapTiles(params: {
       if (ps && (ps.rank <= 3 || ps.rank >= 7)) rawDaiYaoFit++;
     }
   }
-  if (rawTermHonor >= 7 && rawDaiYaoFit >= 11) {
+  if (rawTermHonor >= 8 && rawDaiYaoFit >= 12) {
     const hasHonorsInHand = concealed16.some(isHonorTile);
     strategies.push({
       label: hasHonorsInHand ? '混帶么 / 花么九路線（收1·9·字）' : '全帶么路線（收1·9）',
@@ -1344,9 +1372,9 @@ export function recommendSwapTiles(params: {
             if (ps && ps.rank >= 4 && ps.rank <= 6) keptMid++;
           }
         }
-        if (keptMid > 1 || keptTermHonor < 6) return -25;
+        if (keptMid > 1 || keptTermHonor < 7) return -25;
         const sh = standardShanten16(keptCounts, 0);
-        return (10 - sh) * 2.5 + (keptMid === 0 ? 7.5 : 3.0) + (keptTermHonor >= 8 ? 2.5 : 0);
+        return (10 - sh) * 2.5 + (keptMid === 0 ? 6.0 : 2.0) + (keptTermHonor >= 9 ? 2.0 : 0);
       },
     });
   }
@@ -1414,11 +1442,13 @@ export function recommendSwapTiles(params: {
   let bestLabel = strategies[0]!.label;
 
   for (const strat of strategies) {
-    // Greedily pick k tiles to swap out so each pick considers spreading across suits & not feeding pairs/搭子!
+    // Greedily pick k tiles to swap out so each pick balances attack & defense across suits, 么九/字, and 中張!
     const pickedIndices: number[] = [];
     const pickedSet = new Set<number>();
     const outSuitCounts: Record<Suit, number> = { wan: 0, tong: 0, suo: 0 };
     const outTileCounts = new Uint8Array(34);
+    let outTermHonorCount = 0;
+    let outMid456Count = 0;
 
     for (let step = 0; step < k; step++) {
       let bestIdx = -1;
@@ -1444,6 +1474,14 @@ export function recommendSwapTiles(params: {
             if ((r > 0 && outTileCounts[base + r - 1]! > 0) || (r < 8 && outTileCounts[base + r + 1]! > 0)) {
               cost += 3.0 * w;
             }
+            // Discourage dumping 3+ middle 4/5/6 tiles together (don't feed 斷么九/平胡 unless committing to 帶么)
+            if (ps.rank >= 4 && ps.rank <= 6 && outMid456Count >= 2) {
+              cost += 2.2 * w * (outMid456Count - 1);
+            }
+          }
+          // Balance 么九/字 vs 中張: avoid dumping 4+ pure 1/9/honors in one go if isolated middle tiles exist (don't feed 帶么/十三么)
+          if (isTerminalOrHonor(t) && outTermHonorCount >= 3) {
+            cost += 2.4 * w * (outTermHonorCount - 2);
           }
         }
 
@@ -1458,8 +1496,12 @@ export function recommendSwapTiles(params: {
         pickedSet.add(bestIdx);
         const t = concealed16[bestIdx]!;
         outTileCounts[tileToIndex(t)]!++;
+        if (isTerminalOrHonor(t)) outTermHonorCount++;
         const ps = parseSuited(t);
-        if (ps) outSuitCounts[ps.suit]++;
+        if (ps) {
+          outSuitCounts[ps.suit]++;
+          if (ps.rank >= 4 && ps.rank <= 6) outMid456Count++;
+        }
       }
     }
 
@@ -1471,7 +1513,7 @@ export function recommendSwapTiles(params: {
     const keptCounts = countsFromIds(keptTiles);
     let score = strat.bonusKept(keptCounts, keptTiles);
 
-    // Final defensive passing penalty (feeding pairs / connected 搭子 / 3+ same suit)
+    // Final defensive passing penalty (feeding pairs / connected 搭子 / 3+ same suit / extreme 么九 or 中張 dump)
     let feedPenalty = 0;
     for (const s of ['wan', 'tong', 'suo'] as const) {
       if (outSuitCounts[s] >= 3) feedPenalty += (outSuitCounts[s] - 2) * 2.4;
@@ -1486,6 +1528,8 @@ export function recommendSwapTiles(params: {
         }
       }
     }
+    if (outTermHonorCount >= 4) feedPenalty += (outTermHonorCount - 3) * 1.2;
+    if (outMid456Count >= 3) feedPenalty += (outMid456Count - 2) * 1.2;
     score -= feedPenalty * strat.defensiveSpreadWeight;
 
     if (score > bestScore) {
@@ -1582,7 +1626,7 @@ export function evaluateSecondSwapDecision(params: {
       if (ps && ps.rank >= 4 && ps.rank <= 6) middle456Count++;
     }
   }
-  const hasDaiYaoToClean = termHonorCount >= 7 && middle456Count >= 3;
+  const hasDaiYaoToClean = termHonorCount >= 8 && middle456Count >= 3;
 
   const sh = shInfo.shanten;
   const shapePrefix =
