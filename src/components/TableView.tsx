@@ -41,6 +41,7 @@ import {
   executeSelfKong,
   getSelfKongOptions,
   getTingDiscardCandidates,
+  isSeatSelfDrawFuriten,
   resolveHumanClaim,
   roundWindTile,
   seatWindOf,
@@ -89,12 +90,14 @@ interface WaitTilePreview {
   remaining: number;
   ronFaan: number;
   selfDrawFaan: number;
+  previouslyDiscarded: boolean;
 }
 
 interface TenpaiWaitSummary {
   waits: WaitTilePreview[];
   totalRemaining: number;
   isTianDiTing: boolean;
+  isFuriten: boolean;
 }
 
 export const TableView: React.FC<TableViewProps> = ({
@@ -175,6 +178,7 @@ export const TableView: React.FC<TableViewProps> = ({
   const human = gameState.players[0];
   const isHumanTurn = gameState.phase === 'await_discard' && gameState.activeSeat === 0;
   const canSelfHu = isHumanTurn && canSeatSelfDrawHu(gameState, 0);
+  const selfHuBlockedByFuriten = isHumanTurn && isSeatSelfDrawFuriten(gameState, 0);
 
   // Auto-discard newly drawn tile after declaring 聽牌 (報聽), pausing immediately on self-draw Hu!
   useEffect(() => {
@@ -210,23 +214,29 @@ export const TableView: React.FC<TableViewProps> = ({
     [gameState],
   );
 
-  // Build exact wait summary (tiles, unseen remaining counts, and ron/self-draw faan) for any 16-tile-equiv hand
+  // Build exact wait summary (tiles, unseen remaining counts, furiten flags, and ron/self-draw faan)
   const buildWaitSummary = useMemo(() => {
     return (
       hand16: readonly StandardTileId[],
       asTing: boolean,
       asTianDiTing: boolean,
+      extraDiscardedTile?: StandardTileId,
     ): TenpaiWaitSummary | null => {
       const waits = findWinningWaits(hand16, human.melds);
       if (waits.length === 0) return null;
       const mySeatWind = seatWindOf(0, gameState.dealerSeat);
       const rWind = roundWindTile(gameState.roundWindIndex);
       const isDealer = gameState.dealerSeat === 0;
+      const discardedSet = new Set(human.discardHistory);
+      if (extraDiscardedTile) discardedSet.add(extraDiscardedTile);
 
       let totalRemaining = 0;
+      let isFuriten = false;
       const items: WaitTilePreview[] = waits.map((w) => {
         const remaining = Math.max(0, 4 - visibleCountsForHero[tileToIndex(w)]!);
         totalRemaining += remaining;
+        const previouslyDiscarded = config.strictFuriten && discardedSet.has(w);
+        if (previouslyDiscarded) isFuriten = true;
         const testConcealed = [...hand16, w];
         const baseCtx = {
           concealed: testConcealed,
@@ -244,14 +254,15 @@ export const TableView: React.FC<TableViewProps> = ({
         };
         const ronFaan = scoreWinningHand({ ...baseCtx, selfDraw: false }).totalFaan;
         const selfDrawFaan = scoreWinningHand({ ...baseCtx, selfDraw: true }).totalFaan;
-        return { tile: w, remaining, ronFaan, selfDrawFaan };
+        return { tile: w, remaining, ronFaan, selfDrawFaan, previouslyDiscarded };
       });
 
-      return { waits: items, totalRemaining, isTianDiTing: asTianDiTing };
+      return { waits: items, totalRemaining, isTianDiTing: asTianDiTing, isFuriten };
     };
   }, [
     human.melds,
     human.flowers,
+    human.discardHistory,
     gameState.dealerSeat,
     gameState.roundWindIndex,
     gameState.dealerStreak,
@@ -260,16 +271,17 @@ export const TableView: React.FC<TableViewProps> = ({
     config,
   ]);
 
-  // Hover-to-preview waits for every discard tile that reaches Tenpai on hero's turn (Mahjong Soul style!)
+  // Hover-to-preview waits for every discard tile that reaches Tenpai (including Furiten warning!) on hero's turn
   const tenpaiPreviewByDiscard = useMemo(() => {
     const map = new Map<StandardTileId, TenpaiWaitSummary>();
-    if (!isHumanTurn || human.declaredTing || tingCandidates.length === 0) return map;
+    if (!isHumanTurn || human.declaredTing) return map;
     const isTianDi = human.discards.length === 0 && !gameState.anyMeldOrKongOccurred;
-    for (const cutTile of tingCandidates) {
+    const uniqueConcealed = [...new Set(human.concealed)];
+    for (const cutTile of uniqueConcealed) {
       const idx = human.concealed.indexOf(cutTile);
       if (idx < 0) continue;
       const after16 = human.concealed.slice(0, idx).concat(human.concealed.slice(idx + 1));
-      const summary = buildWaitSummary(after16, tingMode, tingMode && isTianDi);
+      const summary = buildWaitSummary(after16, tingMode, tingMode && isTianDi, cutTile);
       if (summary) map.set(cutTile, summary);
     }
     return map;
@@ -279,7 +291,6 @@ export const TableView: React.FC<TableViewProps> = ({
     human.discards.length,
     human.concealed,
     gameState.anyMeldOrKongOccurred,
-    tingCandidates,
     tingMode,
     buildWaitSummary,
   ]);
@@ -941,17 +952,19 @@ export const TableView: React.FC<TableViewProps> = ({
                   {renderAvatarPlate(p0)}
                   <span className="text-xs text-amber-100/85 bg-black/35 px-3 py-1 rounded-full border border-white/10">
                     {isHumanTurn
-                      ? tingMode
-                        ? '🔔 滑鼠移至高亮手牌預覽聽張，點擊即可宣告聽牌！'
-                        : human.declaredTing
-                          ? canSelfHu
-                            ? '🏆 自摸可食糊！'
-                            : autoDiscardOnTing
-                              ? '已報聽 · 自動摸切中'
-                              : '已報聽 · 請切出剛摸的牌'
-                          : tingCandidates.length > 0
-                            ? '輪到你出牌 · 移至標記「聽」手牌可預覽待牌'
-                            : '輪到你出牌 · 點擊一張手牌切出'
+                      ? selfHuBlockedByFuriten
+                        ? '⚠️ 振聽中（曾打過待牌，無法自摸／食胡，請切牌轉聽）'
+                        : tingMode
+                          ? '🔔 滑鼠移至高亮手牌預覽聽張，點擊即可宣告聽牌！'
+                          : human.declaredTing
+                            ? canSelfHu
+                              ? '🏆 自摸可食糊！'
+                              : autoDiscardOnTing
+                                ? '已報聽 · 自動摸切中'
+                                : '已報聽 · 請切出剛摸的牌'
+                            : tingCandidates.length > 0
+                              ? '輪到你出牌 · 移至標記「聽」手牌可預覽待牌'
+                              : '輪到你出牌 · 點擊一張手牌切出'
                       : gameState.phase === 'await_claim'
                         ? '可選擇鳴牌或過水'
                         : gameState.phase === 'hand_over'
@@ -997,7 +1010,12 @@ export const TableView: React.FC<TableViewProps> = ({
                           ? `未現共剩 ${activeTenpaiWaits.totalRemaining} 張`
                           : '空聽（剩 0 張）'}
                       </span>
-                      {human.permanentlyPassedAfterTing && (
+                      {activeTenpaiWaits.isFuriten && (
+                        <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black">
+                          ⚠️ 振聽（曾打過待牌 · 不可胡／自摸）
+                        </span>
+                      )}
+                      {human.permanentlyPassedAfterTing && !activeTenpaiWaits.isFuriten && (
                         <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[10px] font-bold">
                           過水 · 僅可自摸
                         </span>
@@ -1010,8 +1028,8 @@ export const TableView: React.FC<TableViewProps> = ({
                           <div
                             key={w.tile}
                             className={`flex items-center gap-1.5 rounded-xl px-2 py-1 border ${
-                              w.remaining === 0
-                                ? 'bg-rose-950/40 border-rose-400/35 opacity-75'
+                              w.previouslyDiscarded || w.remaining === 0
+                                ? 'bg-rose-950/45 border-rose-400/45 opacity-85'
                                 : 'bg-black/45 border-amber-300/25'
                             }`}
                           >
@@ -1019,19 +1037,21 @@ export const TableView: React.FC<TableViewProps> = ({
                               tile={w.tile}
                               size="xs"
                               variant="flat"
-                              highlighted={w.remaining === 0 ? 'danger' : 'wait'}
+                              highlighted={w.previouslyDiscarded || w.remaining === 0 ? 'danger' : 'wait'}
                             />
                             <div className="leading-tight font-mono-num">
                               <div
                                 className={`text-[11px] font-black ${
-                                  w.remaining === 0
+                                  w.previouslyDiscarded
                                     ? 'text-rose-300'
-                                    : w.remaining >= 3
-                                      ? 'text-emerald-300'
-                                      : 'text-amber-200'
+                                    : w.remaining === 0
+                                      ? 'text-rose-300'
+                                      : w.remaining >= 3
+                                        ? 'text-emerald-300'
+                                        : 'text-amber-200'
                                 }`}
                               >
-                                剩 {w.remaining} 張
+                                {w.previouslyDiscarded ? '曾打·振聽' : `剩 ${w.remaining} 張`}
                               </div>
                               <div className="text-[10px] text-emerald-100/70">
                                 {w.ronFaan === w.selfDrawFaan
@@ -1057,16 +1077,20 @@ export const TableView: React.FC<TableViewProps> = ({
                         <div className="flex items-center gap-1.5">
                           <span
                             className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
-                              tingMode
-                                ? 'bg-rose-500 text-white'
-                                : 'bg-amber-400 text-slate-950'
+                              hoveredWaitPreview.isFuriten
+                                ? 'bg-rose-600 text-white'
+                                : tingMode
+                                  ? 'bg-rose-500 text-white'
+                                  : 'bg-amber-400 text-slate-950'
                             }`}
                           >
-                            {tingMode
-                              ? hoveredWaitPreview.isTianDiTing
-                                ? '天/地聽預覽 (+30番)'
-                                : '報聽預覽 (+5番)'
-                              : '聽牌預覽'}
+                            {hoveredWaitPreview.isFuriten
+                              ? '⚠️ 振聽（不可胡／自摸）'
+                              : tingMode
+                                ? hoveredWaitPreview.isTianDiTing
+                                  ? '天/地聽預覽 (+30番)'
+                                  : '報聽預覽 (+5番)'
+                                : '聽牌預覽'}
                           </span>
                           <span className="text-xs font-black text-white">
                             切 <span className="text-amber-300">{TILE_SHORT_ZH[hoveredHandTile]}</span>
@@ -1097,18 +1121,18 @@ export const TableView: React.FC<TableViewProps> = ({
                               tile={w.tile}
                               size="xs"
                               variant="flat"
-                              highlighted={w.remaining === 0 ? 'danger' : 'none'}
+                              highlighted={w.previouslyDiscarded || w.remaining === 0 ? 'danger' : 'none'}
                             />
                             <span
                               className={`font-mono-num text-[11px] font-black leading-none mt-0.5 ${
-                                w.remaining === 0
+                                w.previouslyDiscarded || w.remaining === 0
                                   ? 'text-rose-300'
                                   : w.remaining >= 3
                                     ? 'text-emerald-300'
                                     : 'text-amber-200'
                               }`}
                             >
-                              剩{w.remaining}張
+                              {w.previouslyDiscarded ? '曾打' : `剩${w.remaining}張`}
                             </span>
                             <span className="font-mono-num text-[9px] text-emerald-100/70 leading-none">
                               {w.ronFaan === w.selfDrawFaan
@@ -1126,7 +1150,9 @@ export const TableView: React.FC<TableViewProps> = ({
                   <div className="flex items-end justify-center gap-[3px] min-w-max">
                     {heroTilesWithDraw.main.map((tile, i) => {
                       const evInfo = coachEnabled ? evalByTile.get(tile) : undefined;
-                      const canReachTenpai = tenpaiPreviewByDiscard.has(tile);
+                      const previewInfo = tenpaiPreviewByDiscard.get(tile);
+                      const canReachTenpai = Boolean(previewInfo);
+                      const isFuritenCut = Boolean(previewInfo?.isFuriten);
                       const isTingAllowed = !tingMode || tingCandidates.includes(tile);
                       const isForbidden =
                         human.lastClaimForbiddenDiscards.includes(tile) &&
@@ -1146,35 +1172,39 @@ export const TableView: React.FC<TableViewProps> = ({
                               ? 'best'
                               : evInfo?.isSafe
                                 ? 'safe'
-                                : evInfo && evInfo.danger >= 40
+                                : (evInfo && evInfo.danger >= 40) || isFuritenCut
                                   ? 'danger'
                                   : canReachTenpai
                                     ? 'wait'
                                     : 'none';
 
                       const badgeText =
-                        tingMode && canReachTenpai
+                        tingMode && tingCandidates.includes(tile)
                           ? '聽'
-                          : evInfo?.isBest
-                            ? '最佳'
-                            : evInfo?.isSafe
-                              ? '安全'
-                              : evInfo && evInfo.danger >= 40
-                                ? `危${evInfo.danger}%`
-                                : canReachTenpai
-                                  ? '聽'
-                                  : undefined;
+                          : isFuritenCut
+                            ? '振聽'
+                            : evInfo?.isBest
+                              ? '最佳'
+                              : evInfo?.isSafe
+                                ? '安全'
+                                : evInfo && evInfo.danger >= 40
+                                  ? `危${evInfo.danger}%`
+                                  : canReachTenpai
+                                    ? '聽'
+                                    : undefined;
 
                       const badgeTone =
-                        tingMode && canReachTenpai
+                        tingMode && tingCandidates.includes(tile)
                           ? 'amber'
-                          : evInfo?.isBest
-                            ? 'emerald'
-                            : evInfo?.isSafe
-                              ? 'sky'
-                              : evInfo && evInfo.danger >= 40
-                                ? 'rose'
-                                : 'amber';
+                          : isFuritenCut
+                            ? 'rose'
+                            : evInfo?.isBest
+                              ? 'emerald'
+                              : evInfo?.isSafe
+                                ? 'sky'
+                                : evInfo && evInfo.danger >= 40
+                                  ? 'rose'
+                                  : 'amber';
 
                       return (
                         <span

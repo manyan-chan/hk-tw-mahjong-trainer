@@ -69,6 +69,7 @@ export interface PlayerState {
   melds: Meld[];
   flowers: BonusTileId[];
   discards: StandardTileId[];
+  discardHistory: StandardTileId[]; // All tiles ever discarded this hand (persists even if claimed, for Furiten)
   declaredTing: boolean;
   declaredTianDiTing: boolean; // Preserved when Ting is declared on turn 1 before any meld/kong
   tingDiscardIndex: number;
@@ -202,6 +203,7 @@ export function buildCoachContext(state: GameState, seat: SeatIndex, overrideSty
     concealed: p.concealed,
     declaredMelds: p.melds,
     revealedFlowers: p.flowers,
+    heroDiscards: p.discardHistory,
     declaredTing: p.declaredTing,
     opponents,
     laDebts: state.laDebts,
@@ -229,6 +231,7 @@ function cloneState(state: GameState): GameState {
       melds: p.melds.map((m) => ({ ...m, tiles: [...m.tiles] })),
       flowers: [...p.flowers],
       discards: [...p.discards],
+      discardHistory: [...p.discardHistory],
       lastClaimForbiddenDiscards: [...p.lastClaimForbiddenDiscards],
     })) as [PlayerState, PlayerState, PlayerState, PlayerState],
     discardsAfterTing: [...state.discardsAfterTing],
@@ -482,6 +485,7 @@ export function createNewHand(params?: {
     melds: [] as Meld[],
     flowers: [] as BonusTileId[],
     discards: [] as StandardTileId[],
+    discardHistory: [] as StandardTileId[],
     declaredTing: false,
     declaredTianDiTing: false,
     tingDiscardIndex: -1,
@@ -571,6 +575,30 @@ export function createNewHand(params?: {
   return state;
 }
 
+/** Returns true if ANY winning wait of `concealed16` + `melds` was previously discarded by this player. */
+export function isHandFuriten(
+  concealed16: readonly StandardTileId[],
+  melds: readonly Meld[],
+  discardHistory: readonly StandardTileId[],
+): boolean {
+  if (discardHistory.length === 0) return false;
+  const waits = findWinningWaits(concealed16, melds);
+  return waits.some((w) => discardHistory.includes(w));
+}
+
+/** Returns true if `seat` holds a winning hand right now that is blocked solely by strict Furiten. */
+export function isSeatSelfDrawFuriten(state: GameState, seat: SeatIndex): boolean {
+  if (!state.config.strictFuriten) return false;
+  if (state.phase !== 'await_discard' || state.activeSeat !== seat || state.lastDrawSource === null) return false;
+  const p = state.players[seat];
+  if (!isWinningHand(p.concealed, p.melds)) return false;
+  const winTile = state.lastDrawnTile ?? p.concealed[p.concealed.length - 1]!;
+  const idx = p.concealed.lastIndexOf(winTile);
+  if (idx < 0) return false;
+  const before16 = p.concealed.slice(0, idx).concat(p.concealed.slice(idx + 1));
+  return isHandFuriten(before16, p.melds, p.discardHistory);
+}
+
 /** Checks if `seat` can legally declare self-draw Hu right now. */
 export function canSeatSelfDrawHu(state: GameState, seat: SeatIndex): boolean {
   if (state.phase !== 'await_discard' || state.activeSeat !== seat) return false;
@@ -578,7 +606,25 @@ export function canSeatSelfDrawHu(state: GameState, seat: SeatIndex): boolean {
   if (state.lastDrawSource === null) return false;
   // Note: 過水 (permanentlyPassedAfterTing) only bars winning off discards; self-draw stays legal.
   const p = state.players[seat];
-  return isWinningHand(p.concealed, p.melds);
+  if (!isWinningHand(p.concealed, p.melds)) return false;
+  // Strict Furiten: if any wait tile was previously discarded by this seat, self-draw is also blocked!
+  if (state.config.strictFuriten && p.discardHistory.length > 0) {
+    const winTile = state.lastDrawnTile ?? p.concealed[p.concealed.length - 1]!;
+    const idx = p.concealed.lastIndexOf(winTile);
+    if (idx >= 0) {
+      const before16 = p.concealed.slice(0, idx).concat(p.concealed.slice(idx + 1));
+      if (isHandFuriten(before16, p.melds, p.discardHistory)) return false;
+    }
+  }
+  return true;
+}
+
+function canSeatRonTile(state: GameState, seat: SeatIndex, tile: StandardTileId): boolean {
+  const p = state.players[seat];
+  if (p.passedWinThisTurn || p.permanentlyPassedAfterTing) return false;
+  if (!isWinningHand([...p.concealed, tile], p.melds)) return false;
+  if (state.config.strictFuriten && isHandFuriten(p.concealed, p.melds, p.discardHistory)) return false;
+  return true;
 }
 
 /** Returns tiles `seat` can declare An-Kong (暗槓) or Add-Kong (加槓) with right now. */
@@ -615,9 +661,13 @@ export function getTingDiscardCandidates(state: GameState, seat: SeatIndex): Sta
   for (const tile of unique) {
     const idx = p.concealed.indexOf(tile);
     const after16 = p.concealed.slice(0, idx).concat(p.concealed.slice(idx + 1));
-    if (findWinningWaits(after16, p.melds).length > 0) {
-      valid.push(tile);
+    const waits = findWinningWaits(after16, p.melds);
+    if (waits.length === 0) continue;
+    // Under strictFuriten, declaring 聽牌 into a Furiten wait locks the hand with 0% chance to win
+    if (state.config.strictFuriten && waits.some((w) => w === tile || p.discardHistory.includes(w))) {
+      continue;
     }
+    valid.push(tile);
   }
   return valid;
 }
@@ -784,29 +834,26 @@ export function executeSelfKong(
     // Check 搶槓 (Robbing the Kong) by other players in turn order!
     for (let offset = 1; offset <= 3; offset++) {
       const other = ((seat + offset) % 4) as SeatIndex;
-      const op = state.players[other];
-      if (op.passedWinThisTurn || op.permanentlyPassedAfterTing) continue;
-      if (isWinningHand([...op.concealed, tile], op.melds)) {
-        if (other === 0) {
-          const robQueue: SeatIndex[] = [];
-          for (let rem = offset + 1; rem <= 3; rem++) {
-            robQueue.push(((seat + rem) % 4) as SeatIndex);
-          }
-          state.phase = 'await_claim';
-          state.pendingClaim = {
-            discarder: seat,
-            tile,
-            canHu: true,
-            canPung: false,
-            canMingKong: false,
-            chowOptions: [],
-            isQiangGang: true,
-            robQueue,
-          };
-          return state;
-        } else {
-          return finalizeWin(state, other, seat, tile, true);
+      if (!canSeatRonTile(state, other, tile)) continue;
+      if (other === 0) {
+        const robQueue: SeatIndex[] = [];
+        for (let rem = offset + 1; rem <= 3; rem++) {
+          robQueue.push(((seat + rem) % 4) as SeatIndex);
         }
+        state.phase = 'await_claim';
+        state.pendingClaim = {
+          discarder: seat,
+          tile,
+          canHu: true,
+          canPung: false,
+          canMingKong: false,
+          chowOptions: [],
+          isQiangGang: true,
+          robQueue,
+        };
+        return state;
+      } else {
+        return finalizeWin(state, other, seat, tile, true);
       }
     }
   }
@@ -928,6 +975,7 @@ export function executeDiscard(
   if (idx < 0) return state;
   p.concealed.splice(idx, 1);
   p.discards.push(tile);
+  p.discardHistory.push(tile);
   p.lastClaimForbiddenDiscards = [];
   p.passedWinThisTurn = false; // resets own pass lock after discarding
   state.lastDrawnTile = null;
@@ -962,10 +1010,7 @@ function resolveClaimsAfterDiscard(state: GameState, discarder: SeatIndex, tile:
   // 1. Check if human (seat 0) has any legal claim on this discard
   if (discarder !== 0) {
     const human = state.players[0];
-    const canHu =
-      !human.passedWinThisTurn &&
-      !human.permanentlyPassedAfterTing &&
-      isWinningHand([...human.concealed, tile], human.melds);
+    const canHu = canSeatRonTile(state, 0, tile);
 
     const sameCount = human.concealed.filter((t) => t === tile).length;
     const canPung = !isFlowerWinEnd && !human.declaredTing && sameCount >= 2;
@@ -979,8 +1024,7 @@ function resolveClaimsAfterDiscard(state: GameState, discarder: SeatIndex, tile:
       for (let offset = 1; offset <= 3; offset++) {
         const s = ((discarder + offset) % 4) as SeatIndex;
         if (s === 0) continue;
-        const bp = state.players[s];
-        if (!bp.passedWinThisTurn && !bp.permanentlyPassedAfterTing && isWinningHand([...bp.concealed, tile], bp.melds)) {
+        if (canSeatRonTile(state, s, tile)) {
           if (state.pendingFlowerWin) {
             pushLog(state, `⚠️ 補花後打出出沖，取消【${state.pendingFlowerWin.label}】現金獎！`, 'alert');
             state.pendingFlowerWin = null;
@@ -1013,8 +1057,7 @@ function resolveBotClaimsAndAdvance(state: GameState, discarder: SeatIndex, tile
   for (let offset = 1; offset <= 3; offset++) {
     const s = ((discarder + offset) % 4) as SeatIndex;
     if (s === 0) continue;
-    const bp = state.players[s];
-    if (!bp.passedWinThisTurn && !bp.permanentlyPassedAfterTing && isWinningHand([...bp.concealed, tile], bp.melds)) {
+    if (canSeatRonTile(state, s, tile)) {
       if (state.pendingFlowerWin) {
         pushLog(state, `⚠️ 補花後打出出沖，取消【${state.pendingFlowerWin.label}】現金獎！`, 'alert');
         state.pendingFlowerWin = null;
@@ -1247,9 +1290,7 @@ export function resolveHumanClaim(
   if (prompt.isQiangGang) {
     // P0-1: Check remaining seats in robQueue before drawing replacement tile!
     for (const other of prompt.robQueue ?? []) {
-      const op = state.players[other];
-      if (op.passedWinThisTurn || op.permanentlyPassedAfterTing) continue;
-      if (isWinningHand([...op.concealed, prompt.tile], op.melds)) {
+      if (canSeatRonTile(state, other, prompt.tile)) {
         return finalizeWin(state, other, prompt.discarder, prompt.tile, true);
       }
     }
@@ -1267,8 +1308,7 @@ export function resolveHumanClaim(
     for (let offset = 1; offset <= 3; offset++) {
       const s = ((prompt.discarder + offset) % 4) as SeatIndex;
       if (s === 0) continue;
-      const bp = state.players[s];
-      if (!bp.passedWinThisTurn && !bp.permanentlyPassedAfterTing && isWinningHand([...bp.concealed, prompt.tile], bp.melds)) {
+      if (canSeatRonTile(state, s, prompt.tile)) {
         if (state.pendingFlowerWin) {
           pushLog(state, `⚠️ 補花後打出出沖，取消【${state.pendingFlowerWin.label}】現金獎！`, 'alert');
           state.pendingFlowerWin = null;

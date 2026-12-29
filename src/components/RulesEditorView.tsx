@@ -96,7 +96,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
           <div className="rounded-2xl bg-black/30 border border-white/10 p-3.5">
             <div className="text-emerald-200/70 mb-1">底番（每局起計底數）</div>
             <div className="flex items-center gap-2">
@@ -160,6 +160,23 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
             </div>
             <div className="text-[11px] text-emerald-200/70">
               一台花(5/家)、暗槓(5/家)、七搶一(30)、八仙過海(40)
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeConfig({ ...config, strictFuriten: !config.strictFuriten })}
+            className={`text-left rounded-2xl border p-3.5 cursor-pointer transition ${
+              config.strictFuriten
+                ? 'bg-emerald-500/15 border-emerald-400/50'
+                : 'bg-black/30 border-white/10 opacity-75'
+            }`}
+          >
+            <div className="font-bold text-white mb-0.5">
+              嚴格振聽禁胡：{config.strictFuriten ? '開啟' : '關閉'}
+            </div>
+            <div className="text-[11px] text-emerald-200/70">
+              只要任何一張待牌曾打過，不可食出沖亦不可自摸（須轉聽）
             </div>
           </button>
         </div>

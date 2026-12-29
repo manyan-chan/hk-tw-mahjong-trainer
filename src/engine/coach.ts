@@ -69,6 +69,7 @@ export interface CoachContext {
   concealed: readonly StandardTileId[]; // 17 tiles when choosing discard, 16 tiles when choosing claim
   declaredMelds: readonly Meld[];
   revealedFlowers: readonly BonusTileId[];
+  heroDiscards?: readonly StandardTileId[]; // Hero's own discard history (for strict Furiten checks)
   declaredTing: boolean;
   opponents: readonly OpponentPublicView[];
   laDebts: readonly LaDebt[];
@@ -579,21 +580,29 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
   // Deduplicate candidate tiles to discard
   const uniqueTiles = [...new Set(ctx.concealed)];
   const candidates: DiscardEvaluation[] = [];
+  const heroDiscardSet = new Set(ctx.heroDiscards ?? []);
 
   for (const tile of uniqueTiles) {
     const idx = ctx.concealed.indexOf(tile);
     const after16 = ctx.concealed.slice(0, idx).concat(ctx.concealed.slice(idx + 1));
 
     const uke = computeUkeire(after16, ctx.declaredMelds.length, ctx.visibleCounts);
+    const isFuritenTenpai =
+      config.strictFuriten &&
+      uke.shanten === 0 &&
+      uke.improvingTiles.some((u) => u.tile === tile || heroDiscardSet.has(u.tile));
     const secondOrder = computeSecondOrderQuality(after16, ctx.declaredMelds.length, ctx.visibleCounts, uke);
-    const { expectedFaan, patterns } = estimateExpectedWinFaan(
+    const { expectedFaan: rawExpectedFaan, patterns } = estimateExpectedWinFaan(
       after16,
       ctx,
       uke.shanten,
       uke.bestShape,
       uke.improvingTiles,
     );
-    const winProb = estimateWinProbability(uke.shanten, uke.totalRemaining, ctx.wallRemaining);
+    const expectedFaan = isFuritenTenpai ? 0 : rawExpectedFaan;
+    const winProb = isFuritenTenpai
+      ? 0.001
+      : estimateWinProbability(uke.shanten, uke.totalRemaining, ctx.wallRemaining);
     const safety = evaluateTileSafety(
       tile,
       ctx.opponents,
@@ -636,10 +645,14 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
           : 1.4
         : 0;
 
+    // Strict Furiten tenpai cannot win by Ron or self-draw -> penalize heavily so hero/bots pivot to a clean wait!
+    const furitenPenalty = isFuritenTenpai ? 12.0 : 0;
+
     const offenseEv =
       winProb * expectedFaan * style.attack +
       Math.max(0, 6 - uke.shanten) * 3.2 -
-      rigidSpecialPenalty +
+      rigidSpecialPenalty -
+      furitenPenalty +
       normUke * (uke.shanten <= 1 ? 3.8 : 2.6) +
       norm2nd * 1.1 +
       shapeQuality +
@@ -663,13 +676,16 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
     const netEv = Number((offenseEv - defenseCost).toFixed(2));
 
     const tags: string[] = [];
-    if (uke.shanten === 0) tags.push(`聽牌 (${uke.totalRemaining}張)`);
+    if (isFuritenTenpai) tags.push('振聽(不可胡)');
+    else if (uke.shanten === 0) tags.push(`聽牌 (${uke.totalRemaining}張)`);
     else tags.push(`${uke.shanten}向聽 · ${uke.totalRemaining}張`);
     if (safety.safetyTags.length > 0) tags.push(safety.safetyTags[0]!);
     if (safety.dangerScore >= 40) tags.push(`危險度 ${safety.dangerScore}%`);
 
     let reasonZh = '';
-    if (uke.shanten === 0) {
+    if (isFuritenTenpai) {
+      reasonZh = `切 ${TILE_SHORT_ZH[tile]} 會陷入振聽（曾打過待牌，不可食胡亦不可自摸），建議改聽其他牌型`;
+    } else if (uke.shanten === 0) {
       reasonZh = `切 ${TILE_SHORT_ZH[tile]} 即聽牌，有效張 ${uke.totalRemaining} 枚，預期價值約 ${Math.round(expectedFaan)} 分`;
     } else if (safety.dangerScore <= 12 && maxThreat >= 0.65 && uke.shanten >= 2) {
       reasonZh = `對手進攻壓力高，切 ${TILE_SHORT_ZH[tile]} 安全避銃 (${safety.safetyTags.join('、') || '低風險'})`;
@@ -724,7 +740,8 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
   let stanceSummaryZh = '牌效與安全兼顧，優先最大化進張與番數期望值。';
 
   const bestShanten = mostEfficientDiscard.shanten;
-  const hasLiveTenpai = bestShanten === 0 && mostEfficientDiscard.ukeireCount > 0;
+  const bestIsFuriten = bestDiscard.tags.includes('振聽(不可胡)');
+  const hasLiveTenpai = bestShanten === 0 && mostEfficientDiscard.ukeireCount > 0 && !bestIsFuriten;
   if (hasLiveTenpai && (maxThreat < 0.75 || bestDiscard.expectedWinFaan >= 22)) {
     stance = 'all_in_attack';
     stanceLabelZh = '全攻對日';
@@ -745,9 +762,9 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
     stanceSummaryZh = '場上存在一定放銃風險，優先切較安全張並保留進張，避免硬衝高危生張。';
   }
 
-  // Evaluate Ting (報聽 +5番) recommendation if bestDiscard reaches Tenpai and hero hasn't Ting'd yet
+  // Evaluate Ting (報聽 +5番) recommendation if bestDiscard reaches non-Furiten Tenpai and hero hasn't Ting'd yet
   let tingRecommendation: TingRecommendation | undefined;
-  if (!ctx.declaredTing && bestDiscard.shanten === 0) {
+  if (!ctx.declaredTing && bestDiscard.shanten === 0 && !bestIsFuriten) {
     const idx = ctx.concealed.indexOf(bestDiscard.tile);
     const after16 = ctx.concealed.slice(0, idx).concat(ctx.concealed.slice(idx + 1));
     tingRecommendation = evaluateTingDecision(after16, ctx, bestDiscard.ukeireTiles, threats);
