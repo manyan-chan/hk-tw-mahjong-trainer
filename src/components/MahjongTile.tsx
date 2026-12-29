@@ -53,9 +53,16 @@ const TONG_COORDS: Record<number, [number, number, string][]> = {
   ],
 };
 
-function renderBambooStick(x: number, y: number, h: number, color: string, key: number) {
+function renderBambooStick(
+  x: number,
+  y: number,
+  h: number,
+  color: string,
+  key: number,
+  angle = 0,
+) {
   return (
-    <g key={key}>
+    <g key={key} transform={angle ? `rotate(${angle} ${x} ${y})` : undefined}>
       <rect x={x - 4.2} y={y - h / 2} width={8.4} height={h} rx={3.5} fill={color} />
       <line x1={x - 3} y1={y} x2={x + 3} y2={y} stroke="#fdfbf4" strokeWidth={1.6} />
     </g>
@@ -137,7 +144,24 @@ function TileFaceSvg({ tile }: { tile: TileId }) {
     if (ps.rank === 5) sticks.push([28, 40, 30, G], [72, 40, 30, B], [50, 68, 30, R], [28, 96, 30, B], [72, 96, 30, G]);
     if (ps.rank === 6) sticks.push([28, 42, 32, G], [50, 42, 32, G], [72, 42, 32, G], [28, 92, 32, B], [50, 92, 32, B], [72, 92, 32, B]);
     if (ps.rank === 7) sticks.push([50, 28, 24, R], [28, 66, 26, B], [50, 66, 26, G], [72, 66, 26, B], [28, 104, 26, B], [50, 104, 26, G], [72, 104, 26, B]);
-    if (ps.rank === 8) sticks.push([26, 36, 26, G], [50, 36, 26, G], [74, 36, 26, G], [38, 68, 22, B], [62, 68, 22, B], [26, 100, 26, B], [50, 100, 26, B], [74, 100, 26, B]);
+    if (ps.rank === 8) {
+      // Classic HK/TW 8-Bamboo: M-shape (4 green sticks) over W-shape (4 blue sticks)
+      const sticks8: [number, number, number, string, number][] = [
+        [20, 41, 36, G, 0],
+        [38, 41, 36, G, -28],
+        [62, 41, 36, G, 28],
+        [80, 41, 36, G, 0],
+        [20, 95, 36, B, 0],
+        [38, 95, 36, B, 28],
+        [62, 95, 36, B, -28],
+        [80, 95, 36, B, 0],
+      ];
+      return (
+        <svg viewBox="0 0 100 136" className="w-full h-full">
+          {sticks8.map(([x, y, h, c, ang], i) => renderBambooStick(x, y, h, c, i, ang))}
+        </svg>
+      );
+    }
     if (ps.rank === 9) sticks.push([26, 32, 24, R], [50, 32, 24, B], [74, 32, 24, G], [26, 68, 24, R], [50, 68, 24, B], [74, 68, 24, G], [26, 104, 24, R], [50, 104, 24, B], [74, 104, 24, G]);
 
     return (
