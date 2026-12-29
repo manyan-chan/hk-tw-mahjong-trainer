@@ -469,6 +469,47 @@ describe('16-Tile Shanten, Ukeire & EV Coach Engine', () => {
       expect(call1.solution.bestOption.option.kind).toBe('an_kong');
       expect(call1.solution.bestOption.instantCashBonus).toBe(15);
     }
+
+    // Drill call-2 (早巡門清好形): AI MUST recommend pass!
+    const call2 = drills.find((d) => d.id === 'call-2');
+    if (call2?.kind === 'call') {
+      expect(call2.solution.bestOption.option.kind).toBe('pass');
+    }
+
+    // Drill call-3 (對對混一色加速): AI MUST recommend pung!
+    const call3 = drills.find((d) => d.id === 'call-3');
+    if (call3?.kind === 'call') {
+      expect(call3.solution.bestOption.option.kind).toBe('pung');
+    }
+  });
+
+  it('never backslides shanten for inflated raw ukeire and cuts isolated guest winds (南/西) over 1萬', () => {
+    const hand = parseHandNotation('1378m 778p 124789s 2377z');
+    const rep = analyzeDiscardOptions({
+      heroSeat: 0,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: true,
+      dealerStreak: 0,
+      concealed: hand,
+      declaredMelds: [],
+      revealedFlowers: ['chrysanthemum'],
+      declaredTing: false,
+      opponents: [
+        { seat: 1, name: '下家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 3, isDealer: false, dealerStreak: 0 },
+        { seat: 2, name: '對家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+        { seat: 3, name: '上家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 1, isDealer: false, dealerStreak: 0 },
+      ],
+      laDebts: [],
+      wallRemaining: 74,
+      totalTableDiscards: 0,
+      visibleCounts: countsFromIds(hand),
+    });
+    expect(['south', 'west']).toContain(rep.bestDiscard.tile);
+    expect(rep.bestDiscard.shanten).toBe(3);
+    const wan1 = rep.candidates.find((c) => c.tile === 'wan-1')!;
+    expect(wan1.shanten).toBe(4);
+    expect(rep.bestDiscard.netEv).toBeGreaterThan(wan1.netEv + 3);
   });
 });
 

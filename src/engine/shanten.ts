@@ -433,7 +433,7 @@ export function computeSecondOrderQuality(
   ukeire: UkeireResult,
 ): number {
   if (ukeire.shanten <= 0 || ukeire.shanten >= 4 || ukeire.improvingTiles.length === 0) {
-    return ukeire.totalRemaining;
+    return 0;
   }
   const counts = countsFromIds(concealed16);
   let weightedNextUke = 0;

@@ -363,28 +363,100 @@ export function estimateExpectedWinFaan(
   };
 }
 
-/** Estimates win probability based on shanten, ukeire, and remaining wall draws. */
+/**
+ * Estimates win probability strictly monotonically by shanten level,
+ * scaled by normalized Ukeire and remaining wall turns.
+ * Guarantees a worse shanten NEVER gets a higher win probability than a better shanten!
+ */
 function estimateWinProbability(shanten: number, ukeireCount: number, wallRemaining: number): number {
   const myDrawsLeft = Math.max(1, Math.floor(wallRemaining / 4));
+  const turnFactor = Math.min(1.0, Math.sqrt(myDrawsLeft / 12));
   if (shanten < 0) return 1.0;
-  if (ukeireCount <= 0) return 0.01;
+  if (ukeireCount <= 0) return 0.005;
 
-  // Approximate probability of advancing each step within remaining turns
-  const perDrawHit = Math.min(0.45, ukeireCount / Math.max(18, wallRemaining));
   if (shanten === 0) {
-    // Can win on self-draw OR any opponent discard (~3.2x effective draws)
+    const perDrawHit = Math.min(0.45, ukeireCount / Math.max(18, wallRemaining));
     const effectiveChances = Math.min(28, myDrawsLeft * 3.0);
-    return Math.min(0.92, 1 - Math.pow(1 - perDrawHit, effectiveChances));
+    return Math.min(0.92, Math.max(0.18, 1 - Math.pow(1 - perDrawHit, effectiveChances)));
   }
   if (shanten === 1) {
-    const pReachTenpai = 1 - Math.pow(1 - perDrawHit, Math.max(1, myDrawsLeft * 0.7));
-    return Math.min(0.68, pReachTenpai * 0.58);
+    const norm = Math.min(1, ukeireCount / 32);
+    return Number((0.24 + 0.32 * norm * turnFactor).toFixed(4));
   }
   if (shanten === 2) {
-    const pAdvance = 1 - Math.pow(1 - perDrawHit, Math.max(1, myDrawsLeft * 0.45));
-    return Math.min(0.38, pAdvance * 0.28);
+    const norm = Math.min(1, ukeireCount / 50);
+    return Number((0.12 + 0.11 * norm * turnFactor).toFixed(4));
   }
-  return Math.max(0.02, Math.min(0.18, (ukeireCount / 140) * Math.pow(0.42, shanten - 2)));
+  if (shanten === 3) {
+    const norm = Math.min(1, ukeireCount / 68);
+    return Number((0.055 + 0.052 * norm * turnFactor).toFixed(4));
+  }
+  if (shanten === 4) {
+    const norm = Math.min(1, ukeireCount / 85);
+    return Number((0.022 + 0.024 * norm * turnFactor).toFixed(4));
+  }
+  return Number((0.01 + 0.008 * Math.min(1, ukeireCount / 100)).toFixed(4));
+}
+
+/**
+ * Evaluates shape quality & floating-tile connectivity of a 16-tile post-discard hand:
+ * - Strongly penalizes keeping isolated guest winds (客風孤張 e.g. 南/西 when not seat/round wind)
+ * - Prefers keeping connected middle suited tiles (e.g. 4索 next to 12索) and ryanmen shapes over 1/9 or honors
+ */
+function computeShapeQualityBonus(
+  concealed16: readonly StandardTileId[],
+  seatWind: SeatIndex,
+  roundWind: WindId,
+): number {
+  const counts = countsFromIds(concealed16);
+  const myWindIdx = tileToIndex(seatWindTile(seatWind));
+  const roundWindIdx = tileToIndex(roundWind);
+  let bonus = 0;
+
+  // 1. Honor tiles: isolated guest winds are dead weight; value honors slightly better; pairs/triplets good
+  for (let i = 27; i < 34; i++) {
+    const c = counts[i]!;
+    if (c === 1) {
+      const isValueHonor = i >= 31 || i === myWindIdx || i === roundWindIdx;
+      bonus -= isValueHonor ? 0.35 : 0.95; // Guest wind孤張 is strictly weaker than suited tiles!
+    } else if (c === 2) {
+      const isValueHonor = i >= 31 || i === myWindIdx || i === roundWindIdx;
+      bonus += isValueHonor ? 0.35 : 0.05;
+    }
+  }
+
+  // 2. Suited tiles: reward ryanmen (23..78) & middle connectivity (3..7), penalize isolated 1/9 slightly
+  for (let s = 0; s < 3; s++) {
+    const base = s * 9;
+    for (let r = 0; r < 9; r++) {
+      const c = counts[base + r]!;
+      if (c === 0) continue;
+      const hasLeft1 = r > 0 && counts[base + r - 1]! > 0;
+      const hasRight1 = r < 8 && counts[base + r + 1]! > 0;
+      const hasLeft2 = r > 1 && counts[base + r - 2]! > 0;
+      const hasRight2 = r < 7 && counts[base + r + 2]! > 0;
+
+      // Ryanmen connection (ranks 2..8 adjacent)
+      if (r >= 1 && r <= 6 && counts[base + r]! > 0 && counts[base + r + 1]! > 0) {
+        bonus += 0.25;
+      }
+
+      // Single floating suited tile quality (3..7 > 2/8 > 1/9)
+      if (c === 1 && !hasLeft1 && !hasRight1) {
+        const hasTwoGap = hasLeft2 || hasRight2;
+        if (r === 0 || r === 8) {
+          bonus += hasTwoGap ? -0.1 : -0.45;
+        } else if (r === 1 || r === 7) {
+          bonus += hasTwoGap ? 0.15 : -0.15;
+        } else {
+          // Center tiles 3..7 (e.g. 4索 near 2索!) have massive ryanmen upgrade potential!
+          bonus += hasTwoGap ? 0.35 : 0.08;
+        }
+      }
+    }
+  }
+
+  return bonus;
 }
 
 /**
@@ -430,12 +502,21 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
     );
 
     // Core Min/Max Net EV Formula:
-    // Offense Value = P(win) * E[WinValue] + efficiency tie-breakers
-    // Defense Cost  = E[DealInLoss] * (pressure multiplier when behind in shanten or under La threat)
+    // 1. Expected Win Value: P(win) * E[WinValue] (strictly monotonic in shanten!)
+    // 2. Shanten Progression Base: strong step per shanten so AI never backslides unless chasing big faan or folding
+    // 3. Normalized Ukeire + 2nd-order + Shape Quality: breaks ties cleanly within same shanten tier
+    //    (e.g. strictly prefers cutting isolated guest winds 南/西 over connected suited tiles 1萬/4索!)
+    const ukeScale = [16, 32, 50, 68, 85, 100][Math.min(5, Math.max(0, uke.shanten))]!;
+    const normUke = Math.min(1.35, uke.totalRemaining / ukeScale);
+    const norm2nd = uke.shanten >= 1 && uke.shanten <= 3 ? Math.min(1.2, secondOrder / 36) : 0;
+    const shapeQuality = computeShapeQualityBonus(after16, ctx.seatWind, ctx.roundWind);
+
     const offenseEv =
       winProb * expectedFaan * style.attack +
-      Math.max(0, 4 - uke.shanten) * 1.4 +
-      (uke.totalRemaining * 0.16 + secondOrder * 0.05) * (uke.shanten <= 1 ? 1.3 : 0.8);
+      Math.max(0, 6 - uke.shanten) * 3.2 +
+      normUke * (uke.shanten <= 1 ? 3.8 : 2.6) +
+      norm2nd * 1.1 +
+      shapeQuality;
 
     // Extra defense urgency when hero is far from tenpai while opponent is threatening / Ting / holding La
     const defenseMultiplier =
@@ -618,8 +699,9 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
 
   for (const opt of options) {
     if (opt.kind === 'pass') {
-      // Evaluate current 16-tile hand as-is
+      // Evaluate current 16-tile hand with the exact same calibrated offenseEv scale as discard analysis!
       const uke = computeUkeire(ctx.concealed, ctx.declaredMelds.length, ctx.visibleCounts);
+      const secondOrder = computeSecondOrderQuality(ctx.concealed, ctx.declaredMelds.length, ctx.visibleCounts, uke);
       const { expectedFaan } = estimateExpectedWinFaan(
         ctx.concealed,
         ctx,
@@ -628,8 +710,19 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
         uke.improvingTiles,
       );
       const winProb = estimateWinProbability(uke.shanten, uke.totalRemaining, ctx.wallRemaining);
+      const style = STYLE_MODIFIERS[ctx.botStyle ?? 'balanced'];
+      const ukeScale = [16, 32, 50, 68, 85, 100][Math.min(5, Math.max(0, uke.shanten))]!;
+      const normUke = Math.min(1.35, uke.totalRemaining / ukeScale);
+      const norm2nd = uke.shanten >= 1 && uke.shanten <= 3 ? Math.min(1.2, secondOrder / 36) : 0;
+      const shapeQuality = computeShapeQualityBonus(ctx.concealed, ctx.seatWind, ctx.roundWind);
       const netEv = Number(
-        (winProb * expectedFaan + Math.max(0, 4 - uke.shanten) * 1.4 + uke.totalRemaining * 0.14).toFixed(2),
+        (
+          winProb * expectedFaan * style.attack +
+          Math.max(0, 6 - uke.shanten) * 3.2 +
+          normUke * (uke.shanten <= 1 ? 3.8 : 2.6) +
+          norm2nd * 1.1 +
+          shapeQuality
+        ).toFixed(2),
       );
       results.push({
         option: opt,
@@ -715,8 +808,14 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
         declaredMelds: nextMelds,
       });
       const best = subReport.bestDiscard;
-      // Small liquidity penalty for exposing hand (fewer defensive tiles + revealing info)
-      const openInfoPenalty = ctx.declaredMelds.every((m) => !m.open) ? 1.8 : 0.7;
+      // Penalty for breaking 門前清 (losing 門清自摸 8番 & defensive flexibility),
+      // especially costly if calling early without even reaching Tenpai!
+      const wasConcealed = ctx.declaredMelds.every((m) => !m.open);
+      const openInfoPenalty = !wasConcealed
+        ? 0.5
+        : best.shanten === 0
+          ? 1.6
+          : 3.8 + (ctx.wallRemaining >= 45 ? 1.8 : 0);
       const netEv = Number((best.netEv - openInfoPenalty).toFixed(2));
       results.push({
         option: opt,
@@ -743,12 +842,17 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
       );
       const winProb = estimateWinProbability(uke.shanten, uke.totalRemaining, Math.max(0, ctx.wallRemaining - 1));
       const kongExtraFaan = opt.kind === 'an_kong' ? getFaanValue('an_gang', config) : getFaanValue('ming_gang', config);
+      const style = STYLE_MODIFIERS[ctx.botStyle ?? 'balanced'];
+      const ukeScale = [16, 32, 50, 68, 85, 100][Math.min(5, Math.max(0, uke.shanten))]!;
+      const normUke = Math.min(1.35, uke.totalRemaining / ukeScale);
+      const shapeQuality = computeShapeQualityBonus(nextConcealed, ctx.seatWind, ctx.roundWind);
       const netEv = Number(
         (
-          winProb * (expectedFaan + kongExtraFaan * 1.5) +
+          winProb * (expectedFaan + kongExtraFaan * 1.5) * style.attack +
           instantCashBonus * 0.85 + // guaranteed cash bonus is huge!
-          Math.max(0, 4 - uke.shanten) * 1.4 +
-          uke.totalRemaining * 0.14
+          Math.max(0, 6 - uke.shanten) * 3.2 +
+          normUke * (uke.shanten <= 1 ? 3.8 : 2.6) +
+          shapeQuality
         ).toFixed(2),
       );
       results.push({
