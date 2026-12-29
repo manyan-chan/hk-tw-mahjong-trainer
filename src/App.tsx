@@ -100,43 +100,50 @@ export default function App() {
     document.title = '港式台灣麻雀 AI 戰術教練 | HK-TW Mahjong Trainer';
   }, []);
 
-  const navItems: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: string }[] = [
-    { id: 'table', label: '實戰牌桌', icon: Gamepad2 },
-    { id: 'drills', label: '專項訓練', icon: GraduationCap },
+  const navItems: {
+    id: NavTab;
+    label: string;
+    shortLabel: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: string;
+  }[] = [
+    { id: 'table', label: '實戰牌桌', shortLabel: '牌桌', icon: Gamepad2 },
+    { id: 'drills', label: '專項訓練', shortLabel: '訓練', icon: GraduationCap },
     {
       id: 'replay',
       label: '牌譜覆盤',
+      shortLabel: '覆盤',
       icon: History,
       badge: gameState.decisionHistory.length > 0 ? String(gameState.decisionHistory.length) : undefined,
     },
-    { id: 'sandbox', label: '沙盒計番', icon: Calculator },
-    { id: 'rules', label: '番數規則表', icon: BookOpen },
+    { id: 'sandbox', label: '沙盒計番', shortLabel: '計番', icon: Calculator },
+    { id: 'rules', label: '番數規則表', shortLabel: '規則', icon: BookOpen },
   ];
 
   return (
-    <div className="min-h-screen flex flex-col">
-      {/* Top Header & Navigation */}
-      <header className="sticky top-0 z-30 border-b border-emerald-500/20 bg-[#061310]/90 backdrop-blur-md">
-        <div className="max-w-[1440px] mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-slate-950 font-black text-lg shadow-lg">
+    <div className="min-h-[100dvh] flex flex-col">
+      {/* Top Header & Navigation — single compact row on phones & landscape */}
+      <header className="sticky top-0 landscape-unstick z-30 border-b border-emerald-500/20 bg-[#061310]/92 backdrop-blur-md">
+        <div className="max-w-[1440px] mx-auto safe-px py-1.5 lg:py-2.5 landscape-compact-py flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="w-7 h-7 lg:w-9 lg:h-9 rounded-lg lg:rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-slate-950 font-black text-sm lg:text-lg shadow-lg">
               雀
             </div>
-            <div>
-              <h1 className="text-sm sm:text-base font-black tracking-tight text-white flex items-center gap-1.5">
+            <div className="hidden lg:block">
+              <h1 className="text-base font-black tracking-tight text-white flex items-center gap-1.5">
                 港式台灣麻雀 AI 戰術教練
-                <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/15 border border-amber-400/35 text-amber-300 text-[10px] font-bold">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/15 border border-amber-400/35 text-amber-300 text-[10px] font-bold">
                   <Sparkles className="w-3 h-3" />
                   16張 · 無尾牌 · 拉踢EV
                 </span>
               </h1>
-              <p className="text-[11px] text-emerald-200/60 hidden sm:block">
+              <p className="text-[11px] text-emerald-200/60">
                 Min/Max 牌效進張 · 精準港式台牌計番 · 報聽與拉數攻守分析
               </p>
             </div>
           </div>
 
-          <nav className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto">
+          <nav className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar min-w-0">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -145,17 +152,18 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                  className={`inline-flex items-center gap-1 sm:gap-1.5 px-2.5 py-1.5 lg:px-3 lg:py-2 rounded-lg lg:rounded-xl text-[11px] sm:text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'bg-emerald-500 text-slate-950 shadow-md'
                       : 'text-emerald-100/80 hover:text-white hover:bg-white/10'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span>{item.label}</span>
+                  <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                  <span className="sm:hidden">{item.shortLabel}</span>
+                  <span className="hidden sm:inline">{item.label}</span>
                   {item.badge && (
                     <span
-                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-num font-black ${
+                      className={`px-1 sm:px-1.5 py-0.2 rounded-full text-[9px] sm:text-[10px] font-mono-num font-black ${
                         active ? 'bg-slate-950/20 text-slate-950' : 'bg-emerald-500/25 text-emerald-300'
                       }`}
                     >
@@ -170,7 +178,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-4 py-4">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto safe-px py-1.5 sm:py-3 lg:py-4 landscape-compact-py safe-pb">
         {activeTab === 'table' && (
           <TableView
             config={config}
@@ -196,8 +204,8 @@ export default function App() {
       </main>
 
       {/* Compact Footer */}
-      <footer className="border-t border-emerald-500/15 py-3 px-4 text-center text-[11px] text-emerald-200/45">
-        港式台灣麻雀 AI 戰術教練 · 改編整合開源 MIT 麻雀引擎架構（eugene-cheung/mahjong-table & mahjong-bot） · 100% 瀏覽器端離線運行，支援 GitHub Pages 一鍵部署
+      <footer className="landscape-hide border-t border-emerald-500/15 py-2.5 px-4 text-center text-[10px] sm:text-[11px] text-emerald-200/45">
+        港式台灣麻雀 AI 戰術教練 · 改編整合開源 MIT 麻雀引擎架構（eugene-cheung/mahjong-table & mahjong-bot） · 100% 瀏覽器端離線運行
       </footer>
     </div>
   );

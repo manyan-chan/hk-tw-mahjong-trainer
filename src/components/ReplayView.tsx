@@ -280,7 +280,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
                   </div>
 
                   {/* Hand Snapshot */}
-                  <div className="mahjong-felt rounded-2xl border border-emerald-500/30 p-3.5 overflow-x-auto space-y-2">
+                  <div className="mahjong-felt rounded-2xl border border-emerald-500/30 p-3 space-y-2">
                     {selectedDecision.meldsSnapshot.length > 0 && (
                       <div className="flex flex-wrap gap-2">
                         {selectedDecision.meldsSnapshot.map((m, mi) => (
@@ -292,7 +292,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
                         ))}
                       </div>
                     )}
-                    <div className="flex items-end gap-1 min-w-max">
+                    <div className="flex flex-wrap items-end gap-1">
                       {selectedDecision.handSnapshot.map((t, ti) => (
                         <MahjongTile key={`${t}-${ti}`} tile={t} size="sm" />
                       ))}

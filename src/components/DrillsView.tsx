@@ -385,15 +385,15 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ config }) => {
             )}
 
             {/* Interactive Hero Hand */}
-            <div className="mahjong-felt rounded-2xl border border-emerald-500/35 px-3 pt-4 pb-3 overflow-x-auto">
-              <div className="text-[11px] text-emerald-200/75 mb-2 text-center">
+            <div className="hand-rack-container mahjong-felt rounded-2xl border border-emerald-500/35 px-2 sm:px-3 pt-3.5 sm:pt-4 pb-3">
+              <div className="text-[11px] text-emerald-200/75 mb-3 text-center">
                 {activeDrill.kind === 'discard'
                   ? chosenAnswer
                     ? '已作答 · 綠框為 AI 最佳切牌'
                     : '👇 請點擊你認為期望值最高（最該切出）的一張牌：'
                   : '自家目前手牌'}
               </div>
-              <div className="flex items-end justify-center gap-1 min-w-max">
+              <div className="flex flex-wrap items-end justify-center gap-x-[2px] sm:gap-x-1 gap-y-4">
                 {activeDrill.context.concealed.map((tile, idx) => {
                   const isBestTile =
                     chosenAnswer !== null &&
@@ -404,7 +404,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ config }) => {
                     <MahjongTile
                       key={`${tile}-${idx}`}
                       tile={tile}
-                      size="md"
+                      size="hand"
                       selected={isUserPick && !isBestTile}
                       highlighted={isBestTile ? 'best' : 'none'}
                       badgeText={isBestTile ? 'AI最佳' : isUserPick ? '你的選擇' : undefined}

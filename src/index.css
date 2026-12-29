@@ -5,12 +5,75 @@
     font-family: 'Noto Sans TC', system-ui, -apple-system, sans-serif;
     background: radial-gradient(circle at 50% 0%, #102a24 0%, #071310 60%, #030908 100%);
     color: #eaf3ef;
-    min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button {
+    touch-action: manipulation;
   }
 
   .font-mono-num {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Safe-area padding for notched iPhones (portrait & landscape) */
+.safe-px {
+  padding-left: max(0.5rem, env(safe-area-inset-left));
+  padding-right: max(0.5rem, env(safe-area-inset-right));
+}
+
+.safe-pb {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Hide scrollbars on horizontal mobile nav/toolbars */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Container-query responsive hero hand rack:
+   - Narrow portrait (< 540px container): 2 crisp rows of up to 9 tiles (~37px wide on iPhone 13 Pro)
+   - Landscape / tablet / desktop (>= 540px container): 1 single full row fitting all 17 tiles with zero clipping */
+.hand-rack-container {
+  container-type: inline-size;
+}
+
+.mahjong-tile-hand {
+  width: min(44px, calc((100cqi - 24px) / 9));
+  aspect-ratio: 44 / 62;
+  border-radius: 5px;
+}
+
+@container (min-width: 540px) {
+  .mahjong-tile-hand {
+    width: min(46px, calc((100cqi - 44px) / 17));
+    aspect-ratio: 44 / 62;
+    border-radius: 6px;
+  }
+}
+
+/* Short-landscape phone optimizations (e.g. iPhone 13 Pro 844x390 landscape) */
+@media (max-height: 500px) and (orientation: landscape) {
+  .landscape-unstick {
+    position: static !important;
+  }
+  .landscape-hide {
+    display: none !important;
+  }
+  .landscape-compact-py {
+    padding-top: 0.125rem !important;
+    padding-bottom: 0.125rem !important;
+  }
+  .mahjong-tile-hand {
+    width: min(37px, calc((100cqi - 44px) / 17));
   }
 }
 

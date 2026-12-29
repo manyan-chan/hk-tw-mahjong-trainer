@@ -14,7 +14,7 @@ import {
   type TileId,
 } from '../engine/tiles';
 
-export type TileSize = 'xs' | 'sm' | 'md' | 'lg';
+export type TileSize = 'xxs' | 'xs' | 'sm' | 'md' | 'lg' | 'hand';
 
 interface MahjongTileProps {
   tile: TileId;
@@ -33,25 +33,31 @@ interface MahjongTileProps {
 }
 
 const SIZE_CLASSES: Record<TileSize, string> = {
+  xxs: 'w-[20px] h-[28px] rounded-[3px]',
   xs: 'w-[27px] h-[38px] rounded-[4px]',
   sm: 'w-[35px] h-[48px] rounded-[5px]',
   md: 'w-[44px] h-[62px] rounded-[6px]',
   lg: 'w-[52px] h-[74px] rounded-[7px]',
+  hand: 'mahjong-tile-hand',
 };
 
 // Rotated layout footprint so sideways Ting markers never overlap neighboring tiles
 const SIDEWAYS_OUTER_CLASSES: Record<TileSize, string> = {
+  xxs: 'w-[28px] h-[28px]',
   xs: 'w-[38px] h-[38px]',
   sm: 'w-[48px] h-[48px]',
   md: 'w-[62px] h-[62px]',
   lg: 'w-[74px] h-[74px]',
+  hand: 'w-[62px] h-[62px]',
 };
 
 const SIDEWAYS_INNER_CLASSES: Record<TileSize, string> = {
+  xxs: 'w-[28px] h-[20px]',
   xs: 'w-[38px] h-[27px]',
   sm: 'w-[48px] h-[35px]',
   md: 'w-[62px] h-[44px]',
   lg: 'w-[74px] h-[52px]',
+  hand: 'w-[62px] h-[44px]',
 };
 
 const TONG_COORDS: Record<number, [number, number, string][]> = {
@@ -296,17 +302,17 @@ export const MahjongTile: React.FC<MahjongTileProps> = ({
 }) => {
   const ringClass =
     selected
-      ? 'ring-2 ring-amber-400 -translate-y-3 shadow-[0_12px_24px_rgba(251,191,36,0.45)]'
+      ? 'ring-2 ring-amber-400 -translate-y-2 sm:-translate-y-3 shadow-[0_10px_20px_rgba(251,191,36,0.45)]'
       : highlighted === 'best'
-        ? 'ring-2 ring-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.5)]'
+        ? 'ring-2 ring-emerald-400 shadow-[0_0_14px_rgba(52,211,153,0.5)]'
         : highlighted === 'safe'
-          ? 'ring-2 ring-sky-400 shadow-[0_0_14px_rgba(56,189,248,0.45)]'
+          ? 'ring-2 ring-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
           : highlighted === 'danger'
-            ? 'ring-2 ring-rose-500/90 shadow-[0_0_14px_rgba(244,63,94,0.45)]'
+            ? 'ring-2 ring-rose-500/90 shadow-[0_0_12px_rgba(244,63,94,0.45)]'
             : highlighted === 'drawn'
-              ? 'ring-2 ring-amber-300/90 shadow-[0_0_14px_rgba(252,211,77,0.4)]'
+              ? 'ring-2 ring-amber-300/90 shadow-[0_0_12px_rgba(252,211,77,0.4)]'
               : highlighted === 'wait'
-                ? 'ring-2 ring-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.45)]'
+                ? 'ring-2 ring-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.45)]'
                 : 'ring-1 ring-amber-950/35';
 
   const badgeColors: Record<string, string> = {
@@ -332,10 +338,11 @@ export const MahjongTile: React.FC<MahjongTileProps> = ({
 
   const interactive = Boolean(onClick && !disabled);
   const isUpright = variant === 'upright';
+  const isTiny = size === 'xxs';
 
   const latestPointer = latestDiscard ? (
-    <span className="pointer-events-none absolute -top-3.5 left-1/2 animate-pointer z-20">
-      <svg width="12" height="10" viewBox="0 0 12 10">
+    <span className={`pointer-events-none absolute ${isTiny ? '-top-2.5' : '-top-3.5'} left-1/2 animate-pointer z-20`}>
+      <svg width={isTiny ? '9' : '12'} height={isTiny ? '8' : '10'} viewBox="0 0 12 10">
         <polygon points="6,10 0,0 12,0" fill="#fbbf24" stroke="#78350f" strokeWidth="1" />
       </svg>
     </span>
@@ -352,7 +359,7 @@ export const MahjongTile: React.FC<MahjongTileProps> = ({
         sideways ? 'rotate-90' : ''
       } ${
         interactive
-          ? 'cursor-pointer hover:-translate-y-2.5 hover:shadow-[0_12px_20px_rgba(0,0,0,0.65)] active:translate-y-0'
+          ? 'cursor-pointer [@media(hover:hover)]:hover:-translate-y-2.5 [@media(hover:hover)]:hover:shadow-[0_12px_20px_rgba(0,0,0,0.65)] active:scale-95'
           : 'cursor-default'
       } ${disabled ? 'opacity-60' : ''}`}
       style={{
@@ -363,10 +370,14 @@ export const MahjongTile: React.FC<MahjongTileProps> = ({
           ? undefined
           : isUpright
             ? 'inset 0 3px 0 #168366, inset 0 4px 0 rgba(255,255,255,0.9), inset 0 -3px 0 #c6b593, 0 4px 8px rgba(0,0,0,0.55)'
-            : 'inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -2.5px 0 #116952, 0 2px 5px rgba(0,0,0,0.5)',
+            : 'inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -2px 0 #116952, 0 2px 4px rgba(0,0,0,0.5)',
       }}
     >
-      <div className={`w-full h-full ${isUpright ? 'pt-[4px] px-[2px] pb-[4px]' : 'p-[2px] pb-[3px]'}`}>
+      <div
+        className={`w-full h-full ${
+          isTiny ? 'p-[1px] pb-[2px]' : isUpright ? 'pt-[4px] px-[2px] pb-[4px]' : 'p-[2px] pb-[3px]'
+        }`}
+      >
         <TileFaceSvg tile={tile} />
       </div>
 
@@ -374,7 +385,7 @@ export const MahjongTile: React.FC<MahjongTileProps> = ({
 
       {badgeText && (
         <span
-          className={`absolute -top-3 left-1/2 -translate-x-1/2 px-1.5 py-[1px] rounded text-[9px] font-extrabold leading-tight whitespace-nowrap shadow-md font-mono-num z-10 ${badgeColors[badgeTone]}`}
+          className={`pointer-events-none absolute -top-2.5 sm:-top-3 left-1/2 -translate-x-1/2 px-1 sm:px-1.5 py-[0.5px] sm:py-[1px] rounded text-[8px] sm:text-[9px] font-extrabold leading-tight whitespace-nowrap shadow-md font-mono-num z-10 ${badgeColors[badgeTone]}`}
         >
           {badgeText}
         </span>
