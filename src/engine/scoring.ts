@@ -635,6 +635,9 @@ function scoreStandard(
   // === 12. 組合(刻子): 姊妹 & 兄弟 ===
   scoreTripletPatterns(items, tripletsOrKongs, decomp.pair, config);
 
+  // === 12b. 老少 (2番): 同花色 (123順 / 111刻槓) + (789順 / 999刻槓)，眼不計 ===
+  scoreLaoShaoPattern(items, allMelds, config);
+
   // === 13. 組合(四歸) ===
   scoreSiGuiPatterns(items, allMelds, decomp.pair, ctx.winningTile, ctx.selfDraw, config);
 
@@ -766,17 +769,6 @@ function scoreSequencePatterns(
     }
   }
   if (bestDragon) addItem(items, bestDragon.id, bestDragon.name, bestDragon.faan);
-
-  // 老少順 (2番): same suit 123 + 789 (does NOT stack on the same suit as 清龍!)
-  for (const suit of ['wan', 'tong', 'suo'] as const) {
-    if (qingLongSuits.has(suit)) continue;
-    const has123 = chowInfo.some((c) => c.suit === suit && c.start === 1);
-    const has789 = chowInfo.some((c) => c.suit === suit && c.start === 7);
-    if (has123 && has789) {
-      addItem(items, 'lao_shao', '老少', f('lao_shao'));
-      break; // Note 1: count once
-    }
-  }
 
   // 同數字跨花色順子: 五同順(60) / 四同順(25) / 三相逢(明10/暗20) / 二相逢(2)
   // Note 1: count each pattern family once (highest value)
@@ -910,22 +902,51 @@ function scoreTripletPatterns(
     }
   }
   if (bestBrother) addItem(items, bestBrother.id, bestBrother.name, bestBrother.faan);
+}
 
-  // 老少刻 (2番): same suit 111 + 999 triplets/kongs (Note 1: skip if 老少 already scored)
-  if (!items.some((it) => it.id === 'lao_shao')) {
-    for (const suit of ['wan', 'tong', 'suo'] as const) {
-      const has1 = triplets.some((m) => {
-        const p = parseSuited(m.tiles[0]!);
-        return p?.suit === suit && p.rank === 1;
-      });
-      const has9 = triplets.some((m) => {
-        const p = parseSuited(m.tiles[0]!);
-        return p?.suit === suit && p.rank === 9;
-      });
-      if (has1 && has9) {
-        addItem(items, 'lao_shao', '老少', f('lao_shao'));
-        break;
+/**
+ * 老少 (2番): Same suit has a 1-meld (123 chow or 111 triplet/kong) AND a 9-meld (789 chow or 999 triplet/kong).
+ * Pairs (eyes) do NOT count (e.g. 123 + 99 does NOT trigger).
+ * Does not double-count with 清龍 (123+456+789 in the same suit unless a 111 or 999 triplet/kong is also present).
+ */
+function scoreLaoShaoPattern(
+  items: FaanLineItem[],
+  allMelds: readonly Meld[],
+  config: RulesConfig,
+) {
+  const f = (id: string) => getFaanValue(id, config);
+  const hasQingLong = items.some((it) => it.id === 'qing_long_an' || it.id === 'qing_long_ming');
+
+  for (const suit of ['wan', 'tong', 'suo'] as const) {
+    let has123 = false;
+    let has456 = false;
+    let has789 = false;
+    let has111 = false;
+    let has999 = false;
+
+    for (const m of allMelds) {
+      const p = parseSuited(m.tiles[0]!);
+      if (!p || p.suit !== suit) continue;
+      if (m.kind === 'chow') {
+        if (p.rank === 1) has123 = true;
+        else if (p.rank === 4) has456 = true;
+        else if (p.rank === 7) has789 = true;
+      } else {
+        if (p.rank === 1) has111 = true;
+        else if (p.rank === 9) has999 = true;
       }
+    }
+
+    const isQingLongSuit = hasQingLong && has123 && has456 && has789;
+    const validPair =
+      (has111 && has999) ||
+      (has111 && has789) ||
+      (has123 && has999) ||
+      (!isQingLongSuit && has123 && has789);
+
+    if (validPair) {
+      addItem(items, 'lao_shao', '老少', f('lao_shao'));
+      return; // Note 1: count once
     }
   }
 }

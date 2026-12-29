@@ -404,10 +404,32 @@ describe('Exact HK-TW PNG Scoring Sheet Verification', () => {
     expect(r6fl.items.find((i) => i.id === 'wu_zi')?.faan).toBe(1);
     expect(r6fl.items.find((i) => i.id === 'zhuang_jia')?.faan).toBe(5);
 
-    // 老少 (2番): same-suit 123 + 789 awards 老少(2); 清龍 does NOT double-count 老少
-    const laoShaoHand = parseHandNotation('123789m 345p 456s 234p 66z');
-    const rLs = scoreWinningHand({
-      concealed: laoShaoHand,
+    // 老少 (2番): 123+789, 111+789, 123+999 all trigger; 123+99(eye) does NOT; 清龍 does NOT double-count
+    const laoShaoCases = [
+      parseHandNotation('123789m 345p 456s 234p 66z'),
+      parseHandNotation('111789m 345p 456s 234p 66z'),
+      parseHandNotation('123999m 345p 456s 234p 66z'),
+      parseHandNotation('111999m 345p 456s 234p 66z'),
+    ];
+    for (const h of laoShaoCases) {
+      const res = scoreWinningHand({
+        concealed: h,
+        declaredMelds: [],
+        winningTile: 'suo-4',
+        selfDraw: false,
+        seatWind: 0,
+        roundWind: 'east',
+        isDealer: false,
+        dealerStreak: 0,
+        revealedFlowers: ['spring'],
+      });
+      expect(res.items.find((i) => i.id === 'lao_shao')?.faan).toBe(2);
+    }
+
+    // 123m + 99m (eye only) MUST NOT trigger 老少!
+    const eyeOnlyHand = parseHandNotation('123m 345p 456s 234p 567s 99m');
+    const rEye = scoreWinningHand({
+      concealed: eyeOnlyHand,
       declaredMelds: [],
       winningTile: 'suo-4',
       selfDraw: false,
@@ -417,7 +439,7 @@ describe('Exact HK-TW PNG Scoring Sheet Verification', () => {
       dealerStreak: 0,
       revealedFlowers: ['spring'],
     });
-    expect(rLs.items.find((i) => i.id === 'lao_shao')?.faan).toBe(2);
+    expect(rEye.items.find((i) => i.id === 'lao_shao')).toBeUndefined();
 
     const qingLongHand = parseHandNotation('123456789m 345p 456s 66z');
     const rQl = scoreWinningHand({
