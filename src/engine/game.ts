@@ -72,6 +72,7 @@ export interface PlayerState {
   declaredTing: boolean;
   tingDiscardIndex: number;
   tianDiTingEligible: boolean;
+  yiFaEligible: boolean; // 一發 (即食) active within 1 uninterrupted turn cycle after declaring Ting
   passedWinThisTurn: boolean; // 過水 (same turn cycle)
   permanentlyPassedAfterTing: boolean; // 叮牌過水 (rest of hand)
   paidPlantsYiTaiHua: boolean;
@@ -414,6 +415,7 @@ export function createNewHand(params?: {
     declaredTing: false,
     tingDiscardIndex: -1,
     tianDiTingEligible: true,
+    yiFaEligible: false,
     passedWinThisTurn: false,
     permanentlyPassedAfterTing: false,
     paidPlantsYiTaiHua: false,
@@ -572,6 +574,7 @@ function buildWinScore(
     revealedFlowers: p.flowers,
     declaredTing: p.declaredTing,
     tianDiTing: p.declaredTing && p.tingDiscardIndex === 0 && !state.anyMeldOrKongOccurred,
+    yiFa: p.yiFaEligible,
     gangMo: selfDraw && state.lastDrawSource === 'kong',
     huaMo: selfDraw && state.lastDrawSource === 'flower',
     qiangGang: isQiangGang,
@@ -677,6 +680,7 @@ export function executeSelfKong(
     }
     p.melds.push({ kind: 'an_kong', tiles: [tile, tile, tile, tile], open: false });
     state.anyMeldOrKongOccurred = true;
+    state.players.forEach((pl) => { pl.yiFaEligible = false; });
     pushLog(state, `${p.name} 開暗槓【${TILE_SHORT_ZH[tile]}】`, 'action');
 
     // Note 6: 暗槓時若不能補牌則不能數錢
@@ -692,6 +696,7 @@ export function executeSelfKong(
       p.melds[mIdx] = { kind: 'add_kong', tiles: [tile, tile, tile, tile], open: true, claimedTile: tile };
     }
     state.anyMeldOrKongOccurred = true;
+    state.players.forEach((pl) => { pl.yiFaEligible = false; });
     pushLog(state, `${p.name} 加槓【${TILE_SHORT_ZH[tile]}】`, 'action');
 
     // Check 搶槓 (Robbing the Kong) by other players!
@@ -824,9 +829,12 @@ export function executeDiscard(
   if (declareTing && !p.declaredTing) {
     p.declaredTing = true;
     p.tingDiscardIndex = p.discards.length - 1;
+    p.yiFaEligible = true;
     const isTianDi = p.tingDiscardIndex === 0 && !state.anyMeldOrKongOccurred;
     pushLog(state, `🔔 ${p.name} 宣告【${isTianDi ? '天/地聽' : '聽牌 (報聽)'}】並打出 ${TILE_SHORT_ZH[tile]}！`, 'alert');
   } else {
+    // Once a Ting player discards again without winning, 一發 expires!
+    if (p.declaredTing) p.yiFaEligible = false;
     pushLog(state, `${p.name} 打出 ${TILE_SHORT_ZH[tile]}`, 'info');
   }
 
@@ -956,6 +964,7 @@ function applyClaimToSeat(
     dRiver.pop();
   }
   state.anyMeldOrKongOccurred = true;
+  state.players.forEach((pl) => { pl.yiFaEligible = false; });
   state.pendingClaim = null;
 
   if (opt.kind === 'pung') {

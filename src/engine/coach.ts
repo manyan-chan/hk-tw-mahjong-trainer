@@ -634,6 +634,7 @@ export function evaluateTingDecision(
 ): TingRecommendation {
   const config = ctx.config ?? DEFAULT_RULES_CONFIG;
   const tingBonus = getFaanValue('ting_pai', config);
+  const yiFaBonus = getFaanValue('yi_fa', config);
   const waits = findWinningWaits(concealed16, ctx.declaredMelds);
   const waitCopiesRemaining = ukeireTiles.reduce((s, u) => s + u.remaining, 0);
 
@@ -653,7 +654,9 @@ export function evaluateTingDecision(
 
   const baseEval = estimateExpectedWinFaan(concealed16, ctx, 0, 'standard', ukeireTiles);
   const avgFaanSilent = baseEval.expectedFaan;
-  const avgFaanWithTing = avgFaanSilent + tingBonus * 1.5;
+  // Probability of hitting 一發 (+5) within 1 turn cycle scales with remaining wait copies
+  const pYiFa = Math.min(0.32, (waitCopiesRemaining * 3.5) / Math.max(24, ctx.wallRemaining));
+  const avgFaanWithTing = avgFaanSilent + (tingBonus + pYiFa * yiFaBonus) * 1.5;
 
   const winProbSilent = estimateWinProbability(0, waitCopiesRemaining, ctx.wallRemaining);
   // Declaring Ting alerts opponents slightly (they defend harder -> ~12% lower ron rate)

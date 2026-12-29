@@ -62,6 +62,7 @@ export interface WinContext {
   revealedFlowers: readonly BonusTileId[];
   declaredTing?: boolean;
   tianDiTing?: boolean;
+  yiFa?: boolean; // 一發 (即食): 聽牌後一巡內無鳴牌/開槓食糊 (+5番)
   gangMo?: boolean; // 槓摸
   huaMo?: boolean; // 花摸
   qiangGang?: boolean; // 搶槓
@@ -217,11 +218,14 @@ function scoreTimingAndStates(
     }
   }
 
-  // 聽牌 / 天地聽
+  // 聽牌 / 天地聽 / 一發 (即食)
   if (ctx.tianDiTing) {
     addItem(items, 'tian_di_ting', '天/地聽*', f('tian_di_ting'));
   } else if (ctx.declaredTing) {
     addItem(items, 'ting_pai', '聽牌', f('ting_pai'));
+  }
+  if (ctx.yiFa && (ctx.declaredTing || ctx.tianDiTing)) {
+    addItem(items, 'yi_fa', '一發 (即食)', f('yi_fa'));
   }
 
   // 槓摸 / 花摸 / 搶槓

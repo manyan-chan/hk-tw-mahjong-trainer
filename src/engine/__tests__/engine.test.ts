@@ -455,6 +455,23 @@ describe('Exact HK-TW PNG Scoring Sheet Verification', () => {
     });
     expect(rQl.items.find((i) => i.id === 'qing_long_an')?.faan).toBe(20);
     expect(rQl.items.find((i) => i.id === 'lao_shao')).toBeUndefined();
+
+    // 一發 (+5) stacks on 聽牌 (+5)
+    const rYf = scoreWinningHand({
+      concealed: qingLongHand,
+      declaredMelds: [],
+      winningTile: 'suo-4',
+      selfDraw: true,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: false,
+      dealerStreak: 0,
+      revealedFlowers: ['spring'],
+      declaredTing: true,
+      yiFa: true,
+    });
+    expect(rYf.items.find((i) => i.id === 'ting_pai')?.faan).toBe(5);
+    expect(rYf.items.find((i) => i.id === 'yi_fa')?.faan).toBe(5);
   });
 });
 

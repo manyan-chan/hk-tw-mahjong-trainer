@@ -99,6 +99,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ config }) => {
   const [isDealer, setIsDealer] = useState(false);
   const [dealerStreak, setDealerStreak] = useState(0);
   const [declaredTing, setDeclaredTing] = useState(false);
+  const [yiFa, setYiFa] = useState(false);
   const [tianDiTing, setTianDiTing] = useState(false);
   const [gangMo, setGangMo] = useState(false);
   const [huaMo, setHuaMo] = useState(false);
@@ -163,6 +164,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ config }) => {
       dealerStreak,
       revealedFlowers: flowers,
       declaredTing,
+      yiFa,
       tianDiTing,
       gangMo,
       huaMo,
@@ -174,7 +176,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ config }) => {
     });
   }, [
     tiles, maxConcealed, effectiveWinTile, melds, selfDraw, seatWind, roundWind,
-    isDealer, dealerStreak, flowers, declaredTing, tianDiTing, gangMo, huaMo, qiangGang, haiDi, withinSeven, config,
+    isDealer, dealerStreak, flowers, declaredTing, yiFa, tianDiTing, gangMo, huaMo, qiangGang, haiDi, withinSeven, config,
   ]);
 
   // Shanten / Ukeire (for 16-tile hand) or Discard EV (for 17-tile non-winning hand)
@@ -415,7 +417,8 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ config }) => {
           <div className="flex flex-wrap gap-1.5 text-[11px]">
             {[
               ['莊家(2n+1)', isDealer, () => setIsDealer((v) => !v)],
-              ['報聽(+5)', declaredTing, () => setDeclaredTing((v) => !v)],
+              ['報聽(+5)', declaredTing, () => setDeclaredTing((v) => { if (v) setYiFa(false); return !v; })],
+              ['一發(+5)', yiFa, () => setYiFa((v) => { if (!v) setDeclaredTing(true); return !v; })],
               ['天/地聽(+30)', tianDiTing, () => setTianDiTing((v) => !v)],
               ['槓摸(+2)', gangMo, () => setGangMo((v) => !v)],
               ['花摸(+2)', huaMo, () => setHuaMo((v) => !v)],

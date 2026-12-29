@@ -59,6 +59,7 @@ export const FAAN_CATALOG: readonly FaanRuleDef[] = [
   { id: 'men_qian_qing', name: '門前清', category: '胡牌狀態', defaultFaan: 3, description: '無上、碰、明槓而食出沖胡牌（暗槓不破門清）' },
   { id: 'men_qing_zi_mo', name: '門清自摸', category: '胡牌狀態', defaultFaan: 8, description: '門前清狀態下自摸共計8番（*指定特殊牌型如嚦咕/十六不搭/十三么僅計自摸+1番）' },
   { id: 'ting_pai', name: '聽牌', category: '胡牌狀態', defaultFaan: 5, description: '宣告報聽後胡牌（宣告後鎖定手牌不可換張）' },
+  { id: 'yi_fa', name: '一發 (即食)', category: '胡牌狀態', defaultFaan: 5, description: '宣告聽牌後一巡內食糊（摸下一張自摸或打出前食出沖；中途若有人鳴牌/開槓則解除）' },
   { id: 'tian_di_ting', name: '天/地聽*', category: '胡牌狀態', defaultFaan: 30, description: '起手/第一巡未有人鳴牌前宣告報聽', starred: true },
   { id: 'ban_qiu_ren', name: '半求人', category: '胡牌狀態', defaultFaan: 10, description: '五組全部落地（上/碰，不含明槓），單吊自摸胡牌' },
   { id: 'quan_qiu_ren', name: '全求人', category: '胡牌狀態', defaultFaan: 20, description: '五組全部落地（上/碰，不含明槓），單吊食他人出沖' },
