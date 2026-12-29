@@ -110,7 +110,7 @@ describe('Exact HK-TW PNG Scoring Sheet Verification', () => {
     expect(res.items.find((i) => i.id === 'si_gui_yi_an')?.faan).toBe(10);
   });
 
-  it('scores 十六不搭 60 (16-way) + 雜龍(暗10) per Note 2', () => {
+  it('scores 十六不搭 40 + 雜龍(暗10) per Note 2', () => {
     const hand = parseHandNotation('147m 258p 369s 1234567z 7z');
     const res = scoreWinningHand({
       concealed: hand,
@@ -124,7 +124,7 @@ describe('Exact HK-TW PNG Scoring Sheet Verification', () => {
       revealedFlowers: ['spring'],
     });
     expect(res.valid).toBe(true);
-    expect(res.items.find((i) => i.id === 'shi_liu_bu_da_qixing')?.faan).toBe(60);
+    expect(res.items.find((i) => i.id === 'shi_liu_bu_da')?.faan).toBe(40);
     expect(res.items.find((i) => i.id === 'za_long_an')?.faan).toBe(10);
     expect(res.items.find((i) => i.id === 'zi_mo')?.faan).toBe(1);
   });

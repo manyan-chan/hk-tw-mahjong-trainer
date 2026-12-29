@@ -54,7 +54,7 @@ const PRESETS: { label: string; notation: string; flowers: BonusTileId[]; selfDr
     winningTile: 'suo-6',
   },
   {
-    label: '十六不搭 (十六扉+雜龍)',
+    label: '十六不搭 + 雜龍',
     notation: '147m 258p 369s 1234567z 7z',
     flowers: ['spring'],
     selfDraw: true,

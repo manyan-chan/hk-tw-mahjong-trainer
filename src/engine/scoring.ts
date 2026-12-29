@@ -384,11 +384,7 @@ function scoreShiliubuda(
   const f = (id: string) => getFaanValue(id, config);
   const items: FaanLineItem[] = [];
 
-  if (decomp.isSixteenWayWait) {
-    addItem(items, 'shi_liu_bu_da_qixing', '十六不搭* (十六扉/七星)', f('shi_liu_bu_da_qixing'));
-  } else {
-    addItem(items, 'shi_liu_bu_da', '十六不搭*', f('shi_liu_bu_da'));
-  }
+  addItem(items, 'shi_liu_bu_da', '十六不搭*', f('shi_liu_bu_da'));
 
   // Note 2: 十六不搭可計雜龍及三相逢
   if (decomp.hasZaLong) {
