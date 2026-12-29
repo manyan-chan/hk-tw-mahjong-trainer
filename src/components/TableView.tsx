@@ -355,27 +355,38 @@ export const TableView: React.FC<TableViewProps> = ({
     );
   };
 
-  /** Renders a clean 6-column discard river (authentic online mahjong 6-per-row grid). */
+  /** Renders a clean 6-per-row discard river (rows flex naturally so a sideways Ting tile never overlaps neighbors). */
   const renderRiver = (p: PlayerState, maxCols = 6) => {
+    const rows: { tile: StandardTileId; index: number }[][] = [];
+    for (let i = 0; i < p.discards.length; i += maxCols) {
+      rows.push(
+        p.discards.slice(i, i + maxCols).map((tile, offset) => ({
+          tile,
+          index: i + offset,
+        })),
+      );
+    }
+
     return (
-      <div
-        className="grid gap-[3px] min-h-[78px] content-start p-1.5 rounded-xl bg-black/20 border border-emerald-200/10"
-        style={{ gridTemplateColumns: `repeat(${maxCols}, minmax(0, 27px))` }}
-      >
-        {p.discards.map((t, di) => {
-          const isLast = gameState.lastDiscard?.seat === p.seat && di === p.discards.length - 1;
-          return (
-            <MahjongTile
-              key={`${t}-${di}`}
-              tile={t}
-              size="xs"
-              variant="flat"
-              sideways={p.declaredTing && di === p.tingDiscardIndex}
-              latestDiscard={isLast}
-              highlighted={isLast ? 'drawn' : 'none'}
-            />
-          );
-        })}
+      <div className="flex flex-col gap-[3px] min-w-[189px] min-h-[78px] p-1.5 rounded-xl bg-black/20 border border-emerald-200/10">
+        {rows.map((row, ri) => (
+          <div key={ri} className="flex items-end gap-[3px]">
+            {row.map(({ tile, index }) => {
+              const isLast = gameState.lastDiscard?.seat === p.seat && index === p.discards.length - 1;
+              return (
+                <MahjongTile
+                  key={`${tile}-${index}`}
+                  tile={tile}
+                  size="xs"
+                  variant="flat"
+                  sideways={p.declaredTing && index === p.tingDiscardIndex}
+                  latestDiscard={isLast}
+                  highlighted={isLast ? 'drawn' : 'none'}
+                />
+              );
+            })}
+          </div>
+        ))}
       </div>
     );
   };

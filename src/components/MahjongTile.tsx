@@ -39,6 +39,21 @@ const SIZE_CLASSES: Record<TileSize, string> = {
   lg: 'w-[52px] h-[74px] rounded-[7px]',
 };
 
+// Rotated layout footprint so sideways Ting markers never overlap neighboring tiles
+const SIDEWAYS_OUTER_CLASSES: Record<TileSize, string> = {
+  xs: 'w-[38px] h-[38px]',
+  sm: 'w-[48px] h-[48px]',
+  md: 'w-[62px] h-[62px]',
+  lg: 'w-[74px] h-[74px]',
+};
+
+const SIDEWAYS_INNER_CLASSES: Record<TileSize, string> = {
+  xs: 'w-[38px] h-[27px]',
+  sm: 'w-[48px] h-[35px]',
+  md: 'w-[62px] h-[44px]',
+  lg: 'w-[74px] h-[52px]',
+};
+
 const TONG_COORDS: Record<number, [number, number, string][]> = {
   1: [[50, 68, '#b91c1c']],
   2: [[50, 40, '#15803d'], [50, 96, '#1d4ed8']],
@@ -318,15 +333,23 @@ export const MahjongTile: React.FC<MahjongTileProps> = ({
   const interactive = Boolean(onClick && !disabled);
   const isUpright = variant === 'upright';
 
-  return (
+  const latestPointer = latestDiscard ? (
+    <span className="pointer-events-none absolute -top-3.5 left-1/2 animate-pointer z-20">
+      <svg width="12" height="10" viewBox="0 0 12 10">
+        <polygon points="6,10 0,0 12,0" fill="#fbbf24" stroke="#78350f" strokeWidth="1" />
+      </svg>
+    </span>
+  ) : null;
+
+  const buttonEl = (
     <button
       type="button"
       disabled={!interactive}
       onClick={interactive ? onClick : undefined}
       title={title ?? TILE_LABEL_ZH[tile]}
       aria-label={badgeText ? `${TILE_LABEL_ZH[tile]} (${badgeText})` : TILE_LABEL_ZH[tile]}
-      className={`group relative inline-flex items-center justify-center select-none transition-all duration-150 ${SIZE_CLASSES[size]} ${ringClass} ${
-        sideways ? 'rotate-90 mx-1.5' : ''
+      className={`group relative inline-flex items-center justify-center shrink-0 select-none transition-all duration-150 ${SIZE_CLASSES[size]} ${ringClass} ${
+        sideways ? 'rotate-90' : ''
       } ${
         interactive
           ? 'cursor-pointer hover:-translate-y-2.5 hover:shadow-[0_12px_20px_rgba(0,0,0,0.65)] active:translate-y-0'
@@ -347,13 +370,7 @@ export const MahjongTile: React.FC<MahjongTileProps> = ({
         <TileFaceSvg tile={tile} />
       </div>
 
-      {latestDiscard && (
-        <span className="pointer-events-none absolute -top-3.5 left-1/2 animate-pointer z-20">
-          <svg width="12" height="10" viewBox="0 0 12 10">
-            <polygon points="6,10 0,0 12,0" fill="#fbbf24" stroke="#78350f" strokeWidth="1" />
-          </svg>
-        </span>
-      )}
+      {!sideways && latestPointer}
 
       {badgeText && (
         <span
@@ -364,4 +381,17 @@ export const MahjongTile: React.FC<MahjongTileProps> = ({
       )}
     </button>
   );
+
+  if (sideways) {
+    return (
+      <span className={`inline-flex items-end justify-center shrink-0 ${SIDEWAYS_OUTER_CLASSES[size]}`}>
+        <span className={`relative inline-flex items-center justify-center ${SIDEWAYS_INNER_CLASSES[size]}`}>
+          {buttonEl}
+          {latestPointer}
+        </span>
+      </span>
+    );
+  }
+
+  return buttonEl;
 };
