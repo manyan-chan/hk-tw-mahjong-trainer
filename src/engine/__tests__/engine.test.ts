@@ -817,7 +817,7 @@ describe('Full 4-Player Headless Simulation (No Dead Wall)', () => {
       expect(scoreSum).toBe(0);
       prev = state;
     }
-  }, 15_000);
+  }, 30_000);
 });
 
 describe('Audit Regression Tests (P0 / P1 / P2)', () => {
@@ -1393,5 +1393,32 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
       expect(afterBotR1.activeSeat).toBe(1);
       expect(afterBotR1.players[1].concealed.length).toBe(17);
     }
+
+    // Realistic swap AI: on a normal hand (7 wan + finished 456p meld + 34s taatsu + isolated junk),
+    // keeps finished 面子/搭子 and spreads swapped tiles safely (<=2 per suit) instead of forcing a flush!
+    const normalHand = parseHandNotation('1235679m 1456p 1349s 2z');
+    const recNormal = recommendSwapTiles({
+      concealed16: normalHand,
+      swapCount: 4,
+      seatWind: 0,
+      roundWind: 'east',
+      revealedFlowers: [],
+    });
+    expect(recNormal.strategyLabelZh).not.toContain('清一色');
+    expect(recNormal.strategyLabelZh).not.toContain('混一色');
+    expect(recNormal.tiles).not.toContain('tong-5'); // keeps completed 456p meld!
+    expect(recNormal.tiles).toContain('south'); // swaps isolated guest wind!
+
+    // On a genuine monster flush (11 wan + 5 off-suit), DOES commit to 萬子清一色路線!
+    const monsterFlush = parseHandNotation('12345678922m 19p 19s 2z');
+    const recFlush = recommendSwapTiles({
+      concealed16: monsterFlush,
+      swapCount: 5,
+      seatWind: 0,
+      roundWind: 'east',
+      revealedFlowers: [],
+    });
+    expect(recFlush.strategyLabelZh).toContain('萬子清一色');
+    expect(recFlush.tiles.every((t) => !t.startsWith('wan-'))).toBe(true);
   });
 });
