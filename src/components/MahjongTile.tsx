@@ -145,20 +145,42 @@ function TileFaceSvg({ tile }: { tile: TileId }) {
     if (ps.rank === 6) sticks.push([28, 42, 32, G], [50, 42, 32, G], [72, 42, 32, G], [28, 92, 32, B], [50, 92, 32, B], [72, 92, 32, B]);
     if (ps.rank === 7) sticks.push([50, 28, 24, R], [28, 66, 26, B], [50, 66, 26, G], [72, 66, 26, B], [28, 104, 26, B], [50, 104, 26, G], [72, 104, 26, B]);
     if (ps.rank === 8) {
-      // Classic HK/TW 8-Bamboo: M-shape (4 green sticks) over W-shape (4 blue sticks)
-      const sticks8: [number, number, number, string, number][] = [
-        [20, 41, 36, G, 0],
-        [38, 41, 36, G, -28],
-        [62, 41, 36, G, 28],
-        [80, 41, 36, G, 0],
-        [20, 95, 36, B, 0],
-        [38, 95, 36, B, 28],
-        [62, 95, 36, B, -28],
-        [80, 95, 36, B, 0],
-      ];
+      // Authentic HK/TW 8-Bamboo: all-green W-shape (| /\ |) on top + M-shape (| \/ |) on bottom
       return (
         <svg viewBox="0 0 100 136" className="w-full h-full">
-          {sticks8.map(([x, y, h, c, ang], i) => renderBambooStick(x, y, h, c, i, ang))}
+          {/* Top half: W-shape (left vertical, /\ chevron, right vertical) */}
+          <g stroke={G} strokeWidth="11.5" strokeLinecap="round" strokeLinejoin="round" fill="none">
+            <line x1="20" y1="20" x2="20" y2="56" />
+            <line x1="80" y1="20" x2="80" y2="56" />
+            <polyline points="22,55 50,34 78,55" />
+          </g>
+          {/* Top ivory bamboo highlights */}
+          <g stroke="#fdfbf4" strokeWidth="2.4" strokeLinecap="round" fill="none">
+            <line x1="20" y1="22" x2="20" y2="34" />
+            <line x1="20" y1="42" x2="20" y2="54" />
+            <line x1="80" y1="22" x2="80" y2="34" />
+            <line x1="80" y1="42" x2="80" y2="54" />
+            <line x1="28" y1="50" x2="41" y2="41" />
+            <line x1="72" y1="50" x2="59" y2="41" />
+            <circle cx="50" cy="35" r="1.8" fill="#fdfbf4" stroke="none" />
+          </g>
+
+          {/* Bottom half: M-shape (left vertical, \/ chevron, right vertical) */}
+          <g stroke={G} strokeWidth="11.5" strokeLinecap="round" strokeLinejoin="round" fill="none">
+            <line x1="20" y1="80" x2="20" y2="116" />
+            <line x1="80" y1="80" x2="80" y2="116" />
+            <polyline points="22,81 50,102 78,81" />
+          </g>
+          {/* Bottom ivory bamboo highlights */}
+          <g stroke="#fdfbf4" strokeWidth="2.4" strokeLinecap="round" fill="none">
+            <line x1="20" y1="82" x2="20" y2="94" />
+            <line x1="20" y1="102" x2="20" y2="114" />
+            <line x1="80" y1="82" x2="80" y2="94" />
+            <line x1="80" y1="102" x2="80" y2="114" />
+            <line x1="28" y1="86" x2="41" y2="95" />
+            <line x1="72" y1="86" x2="59" y2="95" />
+            <circle cx="50" cy="101" r="1.8" fill="#fdfbf4" stroke="none" />
+          </g>
         </svg>
       );
     }
