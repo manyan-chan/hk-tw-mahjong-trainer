@@ -1,0 +1,1176 @@
+/**
+ * Full 4-Player HK-Style Taiwanese 16-Tile Mahjong Game State Machine.
+ * Features:
+ * - 144-tile deck, 16-tile hand, NO dead wall (draws down to last tile)
+ * - Automatic flower replacement + Instant Cash Bonuses (一台花/暗槓/七搶一/八仙過海)
+ * - Claim priority: 胡 > 碰/明槓 > 上 + 搶槓 + 過水 + 報聽 (手牌鎖定)
+ * - Official HKMA 拉/踢 compounding debt tracker + 莊家 2n+1連莊
+ * - Full decision history & hand replay snapshots for the human player (seat 0)
+ */
+
+import {
+  analyzeCallOptions,
+  analyzeDiscardOptions,
+  gradeEvLoss,
+  type BotStyle,
+  type CallOption,
+  type CoachContext,
+  type DecisionRecord,
+} from './coach';
+import type { OpponentPublicView } from './defense';
+import {
+  findWinningWaits,
+  isWinningHand,
+  type Meld,
+} from './handDecomposer';
+import {
+  DEFAULT_RULES_CONFIG,
+  getFaanValue,
+  type RulesConfig,
+} from './rulesConfig';
+import {
+  scoreWinningHand,
+  settleHandWithLa,
+  type LaDebt,
+  type ScoreResult,
+  type SettlementTransfer,
+} from './scoring';
+import {
+  PLANTS,
+  SEASONS,
+  TILE_SHORT_ZH,
+  WINDS,
+  buildFullDeck,
+  createRng,
+  isBonusTile,
+  isSuitedTile,
+  parseSuited,
+  sortTileIds,
+  tileToIndex,
+  type BonusTileId,
+  type SeatIndex,
+  type StandardTileId,
+  type TileInstance,
+  type WindId,
+} from './tiles';
+
+export type GamePhase =
+  | 'await_discard' // activeSeat has 17 tiles (minus melds) and must discard (or self-draw win / an-kong / add-kong / ting)
+  | 'await_claim' // someone discarded; waiting for human (seat 0) to decide Hu/Pung/Kong/Chow/Pass
+  | 'hand_over'; // hand ended by Win, Flower Win, or Exhaustive Draw (流局)
+
+export interface PlayerState {
+  seat: SeatIndex;
+  name: string;
+  isHuman: boolean;
+  botStyle: BotStyle;
+  score: number; // cumulative table score (starts at 0, zero-sum)
+  concealed: StandardTileId[];
+  melds: Meld[];
+  flowers: BonusTileId[];
+  discards: StandardTileId[];
+  declaredTing: boolean;
+  tingDiscardIndex: number;
+  tianDiTingEligible: boolean;
+  passedWinThisTurn: boolean; // 過水 (same turn cycle)
+  permanentlyPassedAfterTing: boolean; // 叮牌過水 (rest of hand)
+  paidPlantsYiTaiHua: boolean;
+  paidSeasonsYiTaiHua: boolean;
+  lastClaimForbiddenDiscard: StandardTileId | null; // 食換 prevention
+}
+
+export interface PendingClaimPrompt {
+  discarder: SeatIndex;
+  tile: StandardTileId;
+  canHu: boolean;
+  canPung: boolean;
+  canMingKong: boolean;
+  chowOptions: [StandardTileId, StandardTileId, StandardTileId][];
+  isQiangGang: boolean;
+}
+
+export interface HandOverSummary {
+  outcome: 'win' | 'flower_win' | 'draw';
+  winner?: SeatIndex;
+  discarder?: SeatIndex | null; // null = self-draw
+  winningTile?: StandardTileId;
+  scoreResult?: ScoreResult;
+  flowerWinLabel?: string;
+  flowerWinFaan?: number;
+  transfers: SettlementTransfer[];
+  laEvents: string[];
+  dealerKept: boolean;
+}
+
+export interface TableLogEntry {
+  id: number;
+  text: string;
+  tone: 'info' | 'action' | 'cash' | 'win' | 'alert';
+}
+
+export interface GameState {
+  handNumber: number;
+  roundWindIndex: SeatIndex; // 0=東圈, 1=南圈, 2=西圈, 3=北圈
+  dealerSeat: SeatIndex;
+  dealerStreak: number;
+  wall: TileInstance[];
+  players: [PlayerState, PlayerState, PlayerState, PlayerState];
+  activeSeat: SeatIndex;
+  phase: GamePhase;
+  turnNumber: number;
+  totalTableDiscards: number; // includes claimed discards per Note 4
+  anyMeldOrKongOccurred: boolean;
+  lastDrawnTile: StandardTileId | null;
+  lastDrawSource: 'wall' | 'flower' | 'kong' | 'deal' | null;
+  lastDiscard: { seat: SeatIndex; tile: StandardTileId } | null;
+  discardsAfterTing: StandardTileId[];
+  pendingClaim: PendingClaimPrompt | null;
+  laDebts: LaDebt[];
+  logs: TableLogEntry[];
+  nextLogId: number;
+  handOver: HandOverSummary | null;
+  decisionHistory: DecisionRecord[];
+  config: RulesConfig;
+  seed: number;
+}
+
+const SEAT_NAMES: [string, string, string, string] = ['你 (自家)', '下家 · 穩健阿強', '對家 · 攻牌阿玲', '上家 · 鐵壁阿明'];
+const BOT_STYLES: [BotStyle, BotStyle, BotStyle, BotStyle] = ['balanced', 'balanced', 'aggressive', 'defensive'];
+
+export function seatWindOf(seat: SeatIndex, dealerSeat: SeatIndex): SeatIndex {
+  return (((seat - dealerSeat) + 4) % 4) as SeatIndex;
+}
+
+export function roundWindTile(roundWindIndex: SeatIndex): WindId {
+  return WINDS[roundWindIndex]!;
+}
+
+/** Counts all tiles visible to `observerSeat` (own concealed + all melds + all discards). */
+export function buildVisibleCounts(state: GameState, observerSeat: SeatIndex): Uint8Array {
+  const counts = new Uint8Array(34);
+  const add = (t: StandardTileId) => {
+    const idx = tileToIndex(t);
+    if (idx >= 0 && idx < 34) counts[idx]!++;
+  };
+  for (const p of state.players) {
+    if (p.seat === observerSeat) {
+      for (const t of p.concealed) add(t);
+    }
+    for (const m of p.melds) {
+      for (const t of m.tiles) add(t);
+    }
+    for (const d of p.discards) add(d);
+  }
+  return counts;
+}
+
+export function buildCoachContext(state: GameState, seat: SeatIndex, overrideStyle?: BotStyle): CoachContext {
+  const p = state.players[seat];
+  const opponents: OpponentPublicView[] = state.players
+    .filter((o) => o.seat !== seat)
+    .map((o) => ({
+      seat: o.seat,
+      name: o.name,
+      melds: o.melds,
+      discards: o.discards,
+      declaredTing: o.declaredTing,
+      tingDiscardIndex: o.tingDiscardIndex,
+      flowerCount: o.flowers.length,
+      isDealer: o.seat === state.dealerSeat,
+      dealerStreak: state.dealerStreak,
+    }));
+
+  return {
+    heroSeat: seat,
+    seatWind: seatWindOf(seat, state.dealerSeat),
+    roundWind: roundWindTile(state.roundWindIndex),
+    isDealer: seat === state.dealerSeat,
+    dealerStreak: state.dealerStreak,
+    concealed: p.concealed,
+    declaredMelds: p.melds,
+    revealedFlowers: p.flowers,
+    declaredTing: p.declaredTing,
+    opponents,
+    laDebts: state.laDebts,
+    wallRemaining: state.wall.length,
+    totalTableDiscards: state.totalTableDiscards,
+    allTableDiscardsAfterTing: state.discardsAfterTing,
+    visibleCounts: buildVisibleCounts(state, seat),
+    config: state.config,
+    botStyle: overrideStyle ?? p.botStyle,
+  };
+}
+
+function pushLog(state: GameState, text: string, tone: TableLogEntry['tone'] = 'info') {
+  state.logs.push({ id: state.nextLogId++, text, tone });
+  if (state.logs.length > 80) state.logs.shift();
+}
+
+function cloneState(state: GameState): GameState {
+  return {
+    ...state,
+    wall: [...state.wall],
+    players: state.players.map((p) => ({
+      ...p,
+      concealed: [...p.concealed],
+      melds: p.melds.map((m) => ({ ...m, tiles: [...m.tiles] })),
+      flowers: [...p.flowers],
+      discards: [...p.discards],
+    })) as [PlayerState, PlayerState, PlayerState, PlayerState],
+    discardsAfterTing: [...state.discardsAfterTing],
+    laDebts: state.laDebts.map((d) => ({ ...d })),
+    logs: [...state.logs],
+    decisionHistory: [...state.decisionHistory],
+    pendingClaim: state.pendingClaim ? { ...state.pendingClaim, chowOptions: [...state.pendingClaim.chowOptions] } : null,
+  };
+}
+
+function payInstantCashAll(state: GameState, winner: SeatIndex, perOpponentFaan: number, label: string) {
+  if (!state.config.enableInstantCash || perOpponentFaan <= 0) return;
+  for (const p of state.players) {
+    if (p.seat === winner) {
+      p.score += perOpponentFaan * 3;
+    } else {
+      p.score -= perOpponentFaan;
+    }
+  }
+  pushLog(state, `💰 ${state.players[winner].name}【${label}】現金獎！每家即時付 ${perOpponentFaan} 番（共 +${perOpponentFaan * 3}）`, 'cash');
+}
+
+function checkFlowerCashAndWin(state: GameState, seat: SeatIndex, replacementSucceeded: boolean): boolean {
+  const p = state.players[seat];
+  const f = (id: string) => getFaanValue(id, state.config);
+
+  // Note 7: 一台花（全四季春夏秋冬 或 全花牌梅蘭菊竹）需於打牌前收錢，未能補花則不能收錢
+  if (replacementSucceeded) {
+    const hasAllPlants = PLANTS.every((fl) => p.flowers.includes(fl));
+    if (hasAllPlants && !p.paidPlantsYiTaiHua) {
+      p.paidPlantsYiTaiHua = true;
+      payInstantCashAll(state, seat, f('cash_yi_tai_hua'), '一台花(梅蘭菊竹)');
+    }
+    const hasAllSeasons = SEASONS.every((fl) => p.flowers.includes(fl));
+    if (hasAllSeasons && !p.paidSeasonsYiTaiHua) {
+      p.paidSeasonsYiTaiHua = true;
+      payInstantCashAll(state, seat, f('cash_yi_tai_hua'), '一台花(春夏秋冬)');
+    }
+  }
+
+  // Note 8: 八仙過海 (8 flowers) / 七搶一 (7 flowers while another holds the 8th)
+  if (replacementSucceeded && p.flowers.length === 8) {
+    const faan = f('cash_ba_xian_guo_hai');
+    payInstantCashAll(state, seat, faan, '八仙過海');
+    finishByFlowerWin(state, seat, null, '八仙過海 (全八花)', faan);
+    return true;
+  }
+
+  if (replacementSucceeded && p.flowers.length === 7) {
+    const victim = state.players.find((o) => o.seat !== seat && o.flowers.length === 1);
+    if (victim) {
+      const faan = f('cash_qi_qiang_yi');
+      victim.score -= faan;
+      p.score += faan;
+      pushLog(state, `🌸 ${p.name} 觸發【七搶一】！奪取 ${victim.name} 花牌，即時贏得 ${faan} 番！`, 'win');
+      finishByFlowerWin(state, seat, victim.seat, '七搶一', faan);
+      return true;
+    }
+  }
+
+  // Check if another player already has 7 flowers and THIS seat just drew the 8th flower -> 七搶一!
+  if (replacementSucceeded && p.flowers.length === 1) {
+    const sevenHolder = state.players.find((o) => o.seat !== seat && o.flowers.length === 7);
+    if (sevenHolder) {
+      const faan = f('cash_qi_qiang_yi');
+      p.score -= faan;
+      sevenHolder.score += faan;
+      pushLog(state, `🌸 ${sevenHolder.name} 觸發【七搶一】！即時向 ${p.name} 收取 ${faan} 番！`, 'win');
+      finishByFlowerWin(state, sevenHolder.seat, seat, '七搶一', faan);
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function finishByFlowerWin(
+  state: GameState,
+  winner: SeatIndex,
+  loser: SeatIndex | null,
+  label: string,
+  faan: number,
+) {
+  const dealerKept = winner === state.dealerSeat;
+  state.phase = 'hand_over';
+  state.handOver = {
+    outcome: 'flower_win',
+    winner,
+    discarder: loser,
+    flowerWinLabel: label,
+    flowerWinFaan: faan,
+    transfers:
+      loser === null
+        ? ([0, 1, 2, 3].filter((s) => s !== winner) as SeatIndex[]).map((s) => ({
+            from: s,
+            to: winner,
+            amount: faan,
+            reason: label,
+          }))
+        : [{ from: loser, to: winner, amount: faan, reason: label }],
+    laEvents: ['花糊現金獎即時結算（不受拉/踢影響）'],
+    dealerKept,
+  };
+}
+
+/** Draws a tile from front or tail, auto-replacing any flower tiles from tail. Returns null if wall exhausted. */
+function drawWithFlowerReplacement(
+  state: GameState,
+  seat: SeatIndex,
+  fromTail: boolean,
+  sourceTag: 'wall' | 'kong',
+): { tile: StandardTileId | null; wasFlowerDraw: boolean; endedByFlowerWin: boolean } {
+  let wasFlowerDraw = false;
+  while (state.wall.length > 0) {
+    const inst = fromTail ? state.wall.pop()! : state.wall.shift()!;
+    if (isBonusTile(inst.id)) {
+      state.players[seat].flowers.push(inst.id);
+      pushLog(state, `${state.players[seat].name} 補花【${TILE_SHORT_ZH[inst.id]}】`, 'info');
+      wasFlowerDraw = true;
+      fromTail = true; // replacement always from tail
+      const canReplace = state.wall.length > 0;
+      const ended = checkFlowerCashAndWin(state, seat, canReplace);
+      if (ended) return { tile: null, wasFlowerDraw: true, endedByFlowerWin: true };
+      if (!canReplace) return { tile: null, wasFlowerDraw: true, endedByFlowerWin: false };
+      continue;
+    }
+    state.players[seat].concealed.push(inst.id);
+    state.players[seat].concealed = sortTileIds(state.players[seat].concealed);
+    state.lastDrawnTile = inst.id;
+    state.lastDrawSource = wasFlowerDraw ? 'flower' : sourceTag;
+    return { tile: inst.id, wasFlowerDraw, endedByFlowerWin: false };
+  }
+  return { tile: null, wasFlowerDraw, endedByFlowerWin: false };
+}
+
+/** Creates a brand new match or starts the next hand carrying over scores, La debts, and dealer rotation! */
+export function createNewHand(params?: {
+  prevState?: GameState;
+  config?: RulesConfig;
+  seed?: number;
+  cutLaForSeat?: SeatIndex; // 三口斬拉
+}): GameState {
+  const prev = params?.prevState;
+  const config = params?.config ?? prev?.config ?? DEFAULT_RULES_CONFIG;
+  const seed = params?.seed ?? Math.floor(Math.random() * 1_000_000_000);
+  const rng = createRng(seed);
+  const deck = buildFullDeck(rng);
+
+  let handNumber = 1;
+  let dealerSeat: SeatIndex = 0;
+  let dealerStreak = 0;
+  let roundWindIndex: SeatIndex = 0;
+  let laDebts: LaDebt[] = [];
+  const scores: [number, number, number, number] = [0, 0, 0, 0];
+
+  if (prev) {
+    handNumber = prev.handNumber + 1;
+    prev.players.forEach((p, i) => { scores[i] = p.score; });
+    laDebts = prev.laDebts.map((d) => ({ ...d }));
+
+    // Handle optional 三口斬拉 (cut La)
+    if (params?.cutLaForSeat !== undefined) {
+      const remaining: LaDebt[] = [];
+      for (const d of laDebts) {
+        if (d.debtor === params.cutLaForSeat && d.streakCount >= 3) {
+          scores[d.debtor]! -= d.amount;
+          scores[d.creditor]! += d.amount;
+        } else {
+          remaining.push(d);
+        }
+      }
+      laDebts = remaining;
+    }
+
+    const keptDealer = prev.handOver?.dealerKept ?? false;
+    if (keptDealer) {
+      dealerSeat = prev.dealerSeat;
+      dealerStreak = prev.handOver?.outcome === 'draw' ? prev.dealerStreak : prev.dealerStreak + 1;
+      roundWindIndex = prev.roundWindIndex;
+    } else {
+      dealerSeat = ((prev.dealerSeat + 1) % 4) as SeatIndex;
+      dealerStreak = 0;
+      roundWindIndex = dealerSeat === 0 ? (((prev.roundWindIndex + 1) % 4) as SeatIndex) : prev.roundWindIndex;
+    }
+  }
+
+  const players = ([0, 1, 2, 3] as SeatIndex[]).map((seat) => ({
+    seat,
+    name: SEAT_NAMES[seat],
+    isHuman: seat === 0,
+    botStyle: BOT_STYLES[seat],
+    score: scores[seat]!,
+    concealed: [] as StandardTileId[],
+    melds: [] as Meld[],
+    flowers: [] as BonusTileId[],
+    discards: [] as StandardTileId[],
+    declaredTing: false,
+    tingDiscardIndex: -1,
+    tianDiTingEligible: true,
+    passedWinThisTurn: false,
+    permanentlyPassedAfterTing: false,
+    paidPlantsYiTaiHua: false,
+    paidSeasonsYiTaiHua: false,
+    lastClaimForbiddenDiscard: null,
+  })) as [PlayerState, PlayerState, PlayerState, PlayerState];
+
+  const state: GameState = {
+    handNumber,
+    roundWindIndex,
+    dealerSeat,
+    dealerStreak,
+    wall: deck,
+    players,
+    activeSeat: dealerSeat,
+    phase: 'await_discard',
+    turnNumber: 1,
+    totalTableDiscards: 0,
+    anyMeldOrKongOccurred: false,
+    lastDrawnTile: null,
+    lastDrawSource: 'deal',
+    lastDiscard: null,
+    discardsAfterTing: [],
+    pendingClaim: null,
+    laDebts,
+    logs: [],
+    nextLogId: 1,
+    handOver: null,
+    decisionHistory: [],
+    config,
+    seed,
+  };
+
+  pushLog(
+    state,
+    `第 ${handNumber} 局開始 · ${['東', '南', '西', '北'][roundWindIndex]}風圈 · 莊家：${players[dealerSeat].name}${dealerStreak > 0 ? ` (連${dealerStreak}莊)` : ''}`,
+    'info',
+  );
+
+  // Deal 16 tiles to each seat
+  for (let i = 0; i < 16; i++) {
+    for (let offset = 0; offset < 4; offset++) {
+      const seat = ((dealerSeat + offset) % 4) as SeatIndex;
+      const inst = state.wall.shift()!;
+      if (isBonusTile(inst.id)) {
+        state.players[seat].flowers.push(inst.id);
+      } else {
+        state.players[seat].concealed.push(inst.id);
+      }
+    }
+  }
+
+  // Replace initial flowers from tail in turn order starting with dealer
+  for (let offset = 0; offset < 4; offset++) {
+    const seat = ((dealerSeat + offset) % 4) as SeatIndex;
+    const p = state.players[seat];
+    while (p.concealed.length < 16 && state.wall.length > 0) {
+      const inst = state.wall.pop()!;
+      if (isBonusTile(inst.id)) {
+        p.flowers.push(inst.id);
+      } else {
+        p.concealed.push(inst.id);
+      }
+    }
+    p.concealed = sortTileIds(p.concealed);
+    if (p.flowers.length > 0) {
+      const ended = checkFlowerCashAndWin(state, seat, true);
+      if (ended) return state;
+    }
+  }
+
+  // Dealer draws 17th tile!
+  const drawRes = drawWithFlowerReplacement(state, dealerSeat, false, 'wall');
+  if (drawRes.endedByFlowerWin) return state;
+  state.lastDrawSource = 'deal';
+
+  return state;
+}
+
+/** Checks if `seat` can legally declare self-draw Hu right now. */
+export function canSeatSelfDrawHu(state: GameState, seat: SeatIndex): boolean {
+  const p = state.players[seat];
+  if (p.permanentlyPassedAfterTing) return false;
+  return isWinningHand(p.concealed, p.melds);
+}
+
+/** Returns tiles `seat` can declare An-Kong (暗槓) or Add-Kong (加槓) with right now. */
+export function getSelfKongOptions(
+  state: GameState,
+  seat: SeatIndex,
+): { kind: 'an_kong' | 'add_kong'; tile: StandardTileId }[] {
+  const p = state.players[seat];
+  if (p.declaredTing) return []; // Rulebook p.9: 叮牌後不得開槓
+  if (state.wall.length === 0) return []; // Cannot kong without replacement tile
+
+  const options: { kind: 'an_kong' | 'add_kong'; tile: StandardTileId }[] = [];
+  const counts = new Map<StandardTileId, number>();
+  for (const t of p.concealed) counts.set(t, (counts.get(t) ?? 0) + 1);
+
+  for (const [t, c] of counts.entries()) {
+    if (c === 4) options.push({ kind: 'an_kong', tile: t });
+  }
+  for (const m of p.melds) {
+    if (m.kind === 'pung' && m.open && (counts.get(m.tiles[0]!) ?? 0) >= 1) {
+      options.push({ kind: 'add_kong', tile: m.tiles[0]! });
+    }
+  }
+  return options;
+}
+
+/** Returns which discard tiles allow `seat` to declare 聽牌 (報聽) right now. */
+export function getTingDiscardCandidates(state: GameState, seat: SeatIndex): StandardTileId[] {
+  const p = state.players[seat];
+  if (p.declaredTing) return [];
+  const unique = [...new Set(p.concealed)];
+  const valid: StandardTileId[] = [];
+  for (const tile of unique) {
+    const idx = p.concealed.indexOf(tile);
+    const after16 = p.concealed.slice(0, idx).concat(p.concealed.slice(idx + 1));
+    if (findWinningWaits(after16, p.melds).length > 0) {
+      valid.push(tile);
+    }
+  }
+  return valid;
+}
+
+function buildWinScore(
+  state: GameState,
+  winnerSeat: SeatIndex,
+  winningTile: StandardTileId,
+  selfDraw: boolean,
+  isQiangGang: boolean,
+): ScoreResult {
+  const p = state.players[winnerSeat];
+  const concealed = selfDraw ? [...p.concealed] : [...p.concealed, winningTile];
+  const isFirstTurnUninterrupted = !state.anyMeldOrKongOccurred && p.discards.length === 0;
+
+  const tianHu =
+    selfDraw && winnerSeat === state.dealerSeat && state.totalTableDiscards === 0 && !state.anyMeldOrKongOccurred;
+  const diHu = !selfDraw && winnerSeat !== state.dealerSeat && state.totalTableDiscards === 1 && !state.anyMeldOrKongOccurred;
+  const renHu =
+    selfDraw &&
+    winnerSeat !== state.dealerSeat &&
+    isFirstTurnUninterrupted &&
+    state.totalTableDiscards <= 3;
+
+  return scoreWinningHand({
+    concealed,
+    declaredMelds: p.melds,
+    winningTile,
+    selfDraw,
+    seatWind: seatWindOf(winnerSeat, state.dealerSeat),
+    roundWind: roundWindTile(state.roundWindIndex),
+    isDealer: winnerSeat === state.dealerSeat,
+    dealerStreak: state.dealerStreak,
+    revealedFlowers: p.flowers,
+    declaredTing: p.declaredTing,
+    tianDiTing: p.declaredTing && p.tingDiscardIndex === 0 && !state.anyMeldOrKongOccurred,
+    gangMo: selfDraw && state.lastDrawSource === 'kong',
+    huaMo: selfDraw && state.lastDrawSource === 'flower',
+    qiangGang: isQiangGang,
+    haiDiLaoYue: selfDraw && state.wall.length === 0,
+    heDiLaoYu: !selfDraw && state.wall.length === 0,
+    totalTableDiscards: state.totalTableDiscards,
+    tianHu,
+    diHu,
+    renHu,
+    config: state.config,
+  });
+}
+
+function finalizeWin(
+  state: GameState,
+  winnerSeat: SeatIndex,
+  discarderSeat: SeatIndex | null,
+  winningTile: StandardTileId,
+  isQiangGang: boolean,
+): GameState {
+  const selfDraw = discarderSeat === null;
+  const scoreRes = buildWinScore(state, winnerSeat, winningTile, selfDraw, isQiangGang);
+
+  const laOutcome = settleHandWithLa({
+    winner: winnerSeat,
+    discarder: discarderSeat,
+    winnerHandFaanWithBase: scoreRes.totalWithBase,
+    dealerSeat: state.dealerSeat,
+    dealerStreak: state.dealerStreak,
+    existingDebts: state.laDebts,
+    config: state.config,
+  });
+
+  for (const tr of laOutcome.transfers) {
+    state.players[tr.from].score -= tr.amount;
+    state.players[tr.to].score += tr.amount;
+  }
+  state.laDebts = laOutcome.nextDebts;
+
+  const dealerKept = winnerSeat === state.dealerSeat;
+  const winnerName = state.players[winnerSeat].name;
+  pushLog(
+    state,
+    `🏆 ${winnerName}${selfDraw ? '自摸' : `食 ${state.players[discarderSeat!].name} 出沖`}【${TILE_SHORT_ZH[winningTile]}】！共 ${scoreRes.totalFaan} 番 (+${scoreRes.baseFaan}底 = ${scoreRes.totalWithBase}分)`,
+    'win',
+  );
+
+  if (!selfDraw) {
+    state.players[winnerSeat].concealed.push(winningTile);
+    state.players[winnerSeat].concealed = sortTileIds(state.players[winnerSeat].concealed);
+  }
+
+  state.phase = 'hand_over';
+  state.pendingClaim = null;
+  state.handOver = {
+    outcome: 'win',
+    winner: winnerSeat,
+    discarder: discarderSeat,
+    winningTile,
+    scoreResult: scoreRes,
+    transfers: laOutcome.transfers,
+    laEvents: laOutcome.events,
+    dealerKept,
+  };
+
+  return state;
+}
+
+function finalizeDraw(state: GameState): GameState {
+  pushLog(state, '🌊 牌牆摸盡，本局流局！莊家連莊，拉數保留至下局。', 'alert');
+  state.phase = 'hand_over';
+  state.pendingClaim = null;
+  state.handOver = {
+    outcome: 'draw',
+    transfers: [],
+    laEvents: state.laDebts.length > 0 ? ['流局保留現有拉數'] : [],
+    dealerKept: true,
+  };
+  return state;
+}
+
+/** Human or Bot declares self-draw Hu! */
+export function executeSelfDrawHu(prevState: GameState, seat: SeatIndex): GameState {
+  const state = cloneState(prevState);
+  const winTile = state.lastDrawnTile ?? state.players[seat].concealed[state.players[seat].concealed.length - 1]!;
+  return finalizeWin(state, seat, null, winTile, false);
+}
+
+/** Human or Bot executes An-Kong (暗槓) or Add-Kong (加槓). */
+export function executeSelfKong(
+  prevState: GameState,
+  seat: SeatIndex,
+  kind: 'an_kong' | 'add_kong',
+  tile: StandardTileId,
+): GameState {
+  const state = cloneState(prevState);
+  const p = state.players[seat];
+
+  if (kind === 'an_kong') {
+    for (let k = 0; k < 4; k++) {
+      const idx = p.concealed.indexOf(tile);
+      if (idx >= 0) p.concealed.splice(idx, 1);
+    }
+    p.melds.push({ kind: 'an_kong', tiles: [tile, tile, tile, tile], open: false });
+    state.anyMeldOrKongOccurred = true;
+    pushLog(state, `${p.name} 開暗槓【${TILE_SHORT_ZH[tile]}】`, 'action');
+
+    // Note 6: 暗槓時若不能補牌則不能數錢
+    const canDraw = state.wall.length > 0;
+    if (canDraw) {
+      payInstantCashAll(state, seat, getFaanValue('cash_an_gang', state.config), '暗槓');
+    }
+  } else {
+    const idx = p.concealed.indexOf(tile);
+    if (idx >= 0) p.concealed.splice(idx, 1);
+    const mIdx = p.melds.findIndex((m) => m.kind === 'pung' && m.open && m.tiles[0] === tile);
+    if (mIdx >= 0) {
+      p.melds[mIdx] = { kind: 'add_kong', tiles: [tile, tile, tile, tile], open: true, claimedTile: tile };
+    }
+    state.anyMeldOrKongOccurred = true;
+    pushLog(state, `${p.name} 加槓【${TILE_SHORT_ZH[tile]}】`, 'action');
+
+    // Check 搶槓 (Robbing the Kong) by other players!
+    for (let offset = 1; offset <= 3; offset++) {
+      const other = ((seat + offset) % 4) as SeatIndex;
+      const op = state.players[other];
+      if (op.passedWinThisTurn || op.permanentlyPassedAfterTing) continue;
+      if (isWinningHand([...op.concealed, tile], op.melds)) {
+        if (other === 0) {
+          state.phase = 'await_claim';
+          state.pendingClaim = {
+            discarder: seat,
+            tile,
+            canHu: true,
+            canPung: false,
+            canMingKong: false,
+            chowOptions: [],
+            isQiangGang: true,
+          };
+          return state;
+        } else {
+          return finalizeWin(state, other, seat, tile, true);
+        }
+      }
+    }
+  }
+
+  // Draw replacement tile from tail
+  const drawRes = drawWithFlowerReplacement(state, seat, true, 'kong');
+  if (drawRes.endedByFlowerWin) return state;
+  if (!drawRes.tile) return finalizeDraw(state);
+  state.phase = 'await_discard';
+  state.activeSeat = seat;
+  return state;
+}
+
+/** Records human discard decision quality against AI coach before applying discard! */
+function recordHumanDiscardDecision(state: GameState, tile: StandardTileId, declareTing: boolean) {
+  if (state.players[0].declaredTing) return; // Forced discard while Ting -> no choice to grade
+  const coachCtx = buildCoachContext(state, 0, 'balanced');
+  const report = analyzeDiscardOptions(coachCtx);
+  const chosenEval = report.candidates.find((c) => c.tile === tile);
+  if (!chosenEval) return;
+
+  const evLoss = Math.max(0, Number((report.bestDiscard.netEv - chosenEval.netEv).toFixed(2)));
+  const grade = gradeEvLoss(evLoss);
+  let category: DecisionRecord['category'] = 'efficiency';
+  if (report.stance === 'full_fold' || chosenEval.safety.expectedDealInLoss - report.bestDiscard.safety.expectedDealInLoss >= 2.0) {
+    category = 'defense';
+  } else if (report.bestDiscard.expectedWinFaan - chosenEval.expectedWinFaan >= 6) {
+    category = 'value';
+  }
+
+  const explanationZh =
+    evLoss <= 0.4
+      ? `完美切牌！${chosenEval.reasonZh}`
+      : `切 ${TILE_SHORT_ZH[tile]}（EV ${chosenEval.netEv.toFixed(1)}）略遜於最佳切牌 ${TILE_SHORT_ZH[report.bestDiscard.tile]}（EV ${report.bestDiscard.netEv.toFixed(1)}）。${report.bestDiscard.reasonZh}`;
+
+  state.decisionHistory.push({
+    turn: state.turnNumber,
+    kind: declareTing ? 'ting' : 'discard',
+    chosenLabel: declareTing ? `報聽切 ${TILE_SHORT_ZH[tile]}` : `切 ${TILE_SHORT_ZH[tile]}`,
+    bestLabel: `切 ${TILE_SHORT_ZH[report.bestDiscard.tile]}`,
+    chosenEv: chosenEval.netEv,
+    bestEv: report.bestDiscard.netEv,
+    evLoss,
+    grade,
+    category,
+    explanationZh,
+    handSnapshot: [...state.players[0].concealed],
+    meldsSnapshot: state.players[0].melds.map((m) => ({ ...m, tiles: [...m.tiles] })),
+    wallRemaining: state.wall.length,
+    stanceLabelZh: report.stanceLabelZh,
+  });
+}
+
+function getLegalChowsForTile(concealed: readonly StandardTileId[], tile: StandardTileId): [StandardTileId, StandardTileId, StandardTileId][] {
+  const ps = parseSuited(tile);
+  if (!ps) return [];
+  const counts = new Map<StandardTileId, number>();
+  for (const t of concealed) counts.set(t, (counts.get(t) ?? 0) + 1);
+
+  const res: [StandardTileId, StandardTileId, StandardTileId][] = [];
+  const { suit, rank } = ps;
+  const make = (r: number) => `${suit}-${r}` as StandardTileId;
+
+  if (rank >= 3 && (counts.get(make(rank - 2)) ?? 0) > 0 && (counts.get(make(rank - 1)) ?? 0) > 0) {
+    res.push([make(rank - 2), make(rank - 1), tile]);
+  }
+  if (rank >= 2 && rank <= 8 && (counts.get(make(rank - 1)) ?? 0) > 0 && (counts.get(make(rank + 1)) ?? 0) > 0) {
+    res.push([make(rank - 1), tile, make(rank + 1)]);
+  }
+  if (rank <= 7 && (counts.get(make(rank + 1)) ?? 0) > 0 && (counts.get(make(rank + 2)) ?? 0) > 0) {
+    res.push([tile, make(rank + 1), make(rank + 2)]);
+  }
+  return res;
+}
+
+/**
+ * Executes a discard by `seat` (optionally declaring 聽牌), then resolves claims from the other 3 seats!
+ * If the human player (seat 0) has a legal claim (Hu / Pung / Kong / Chow), pauses in `await_claim`.
+ */
+export function executeDiscard(
+  prevState: GameState,
+  seat: SeatIndex,
+  tile: StandardTileId,
+  declareTing = false,
+): GameState {
+  const state = cloneState(prevState);
+  const p = state.players[seat];
+
+  // Record human decision before mutating hand
+  if (seat === 0) {
+    recordHumanDiscardDecision(state, tile, declareTing);
+  }
+
+  // If player passed a self-draw win when discarding, enforce 過水
+  if (canSeatSelfDrawHu(state, seat)) {
+    p.passedWinThisTurn = true;
+    if (p.declaredTing) p.permanentlyPassedAfterTing = true;
+  }
+
+  const idx = p.concealed.indexOf(tile);
+  if (idx < 0) return state;
+  p.concealed.splice(idx, 1);
+  p.discards.push(tile);
+  p.lastClaimForbiddenDiscard = null;
+  p.passedWinThisTurn = false; // resets own pass lock after discarding
+
+  if (declareTing && !p.declaredTing) {
+    p.declaredTing = true;
+    p.tingDiscardIndex = p.discards.length - 1;
+    const isTianDi = p.tingDiscardIndex === 0 && !state.anyMeldOrKongOccurred;
+    pushLog(state, `🔔 ${p.name} 宣告【${isTianDi ? '天/地聽' : '聽牌 (報聽)'}】並打出 ${TILE_SHORT_ZH[tile]}！`, 'alert');
+  } else {
+    pushLog(state, `${p.name} 打出 ${TILE_SHORT_ZH[tile]}`, 'info');
+  }
+
+  state.totalTableDiscards++;
+  state.lastDiscard = { seat, tile };
+  if (state.players.some((pl) => pl.declaredTing)) {
+    state.discardsAfterTing.push(tile);
+  }
+
+  // Evaluate claims from the other 3 players in priority order: 胡 > 碰/槓 > 上
+  return resolveClaimsAfterDiscard(state, seat, tile);
+}
+
+function resolveClaimsAfterDiscard(state: GameState, discarder: SeatIndex, tile: StandardTileId): GameState {
+  // 1. Check if human (seat 0) has any legal claim on this discard
+  if (discarder !== 0) {
+    const human = state.players[0];
+    const canHu =
+      !human.passedWinThisTurn &&
+      !human.permanentlyPassedAfterTing &&
+      isWinningHand([...human.concealed, tile], human.melds);
+
+    const sameCount = human.concealed.filter((t) => t === tile).length;
+    const canPung = !human.declaredTing && sameCount >= 2;
+    const canMingKong = !human.declaredTing && sameCount >= 3 && state.wall.length > 0;
+    const isNextPlayer = ((discarder + 1) % 4) === 0;
+    const chowOptions = !human.declaredTing && isNextPlayer ? getLegalChowsForTile(human.concealed, tile) : [];
+
+    // Before prompting human for pung/chow, check if a BOT can 胡 (Hu beats Pung/Chow!)
+    if (!canHu) {
+      for (let offset = 1; offset <= 3; offset++) {
+        const s = ((discarder + offset) % 4) as SeatIndex;
+        if (s === 0) continue;
+        const bp = state.players[s];
+        if (!bp.passedWinThisTurn && !bp.permanentlyPassedAfterTing && isWinningHand([...bp.concealed, tile], bp.melds)) {
+          return finalizeWin(state, s, discarder, tile, false);
+        }
+      }
+    }
+
+    if (canHu || canPung || canMingKong || chowOptions.length > 0) {
+      state.phase = 'await_claim';
+      state.pendingClaim = {
+        discarder,
+        tile,
+        canHu,
+        canPung,
+        canMingKong,
+        chowOptions,
+        isQiangGang: false,
+      };
+      return state;
+    }
+  }
+
+  return resolveBotClaimsAndAdvance(state, discarder, tile);
+}
+
+function resolveBotClaimsAndAdvance(state: GameState, discarder: SeatIndex, tile: StandardTileId): GameState {
+  // Priority 1: Bot Hu
+  for (let offset = 1; offset <= 3; offset++) {
+    const s = ((discarder + offset) % 4) as SeatIndex;
+    if (s === 0) continue;
+    const bp = state.players[s];
+    if (!bp.passedWinThisTurn && !bp.permanentlyPassedAfterTing && isWinningHand([...bp.concealed, tile], bp.melds)) {
+      return finalizeWin(state, s, discarder, tile, false);
+    }
+  }
+
+  // Priority 2: Bot Pung / Ming-Kong
+  for (let offset = 1; offset <= 3; offset++) {
+    const s = ((discarder + offset) % 4) as SeatIndex;
+    if (s === 0) continue;
+    const bp = state.players[s];
+    if (bp.declaredTing) continue;
+    const sameCount = bp.concealed.filter((t) => t === tile).length;
+    if (sameCount < 2) continue;
+
+    const opts: CallOption[] = [
+      { kind: 'pass', labelZh: '過水', tile },
+      { kind: 'pung', labelZh: `碰 ${TILE_SHORT_ZH[tile]}`, tile },
+    ];
+    if (sameCount >= 3 && state.wall.length > 0) {
+      opts.push({ kind: 'ming_kong', labelZh: `明槓 ${TILE_SHORT_ZH[tile]}`, tile });
+    }
+    const callReport = analyzeCallOptions(buildCoachContext(state, s), opts);
+    if (callReport.bestOption.option.kind !== 'pass') {
+      return applyClaimToSeat(state, s, discarder, callReport.bestOption.option);
+    }
+  }
+
+  // Priority 3: Next-seat Bot Chow
+  const nextSeat = ((discarder + 1) % 4) as SeatIndex;
+  if (nextSeat !== 0 && !state.players[nextSeat].declaredTing) {
+    const chows = getLegalChowsForTile(state.players[nextSeat].concealed, tile);
+    if (chows.length > 0) {
+      const opts: CallOption[] = [
+        { kind: 'pass', labelZh: '過水', tile },
+        ...chows.map((c) => ({
+          kind: 'chow' as const,
+          labelZh: `上 ${c.map((x) => TILE_SHORT_ZH[x]).join('')}`,
+          tile,
+          chowTiles: c,
+        })),
+      ];
+      const callReport = analyzeCallOptions(buildCoachContext(state, nextSeat), opts);
+      if (callReport.bestOption.option.kind !== 'pass') {
+        return applyClaimToSeat(state, nextSeat, discarder, callReport.bestOption.option);
+      }
+    }
+  }
+
+  // No claims -> next seat draws from wall!
+  return advanceTurnAndDraw(state, nextSeat);
+}
+
+function applyClaimToSeat(
+  state: GameState,
+  claimer: SeatIndex,
+  discarder: SeatIndex,
+  opt: CallOption,
+): GameState {
+  const p = state.players[claimer];
+  // Remove claimed tile from discarder's visual river (note: totalTableDiscards stays incremented per Note 4!)
+  const dRiver = state.players[discarder].discards;
+  if (dRiver.length > 0 && dRiver[dRiver.length - 1] === opt.tile) {
+    dRiver.pop();
+  }
+  state.anyMeldOrKongOccurred = true;
+  state.pendingClaim = null;
+
+  if (opt.kind === 'pung') {
+    for (let k = 0; k < 2; k++) {
+      const idx = p.concealed.indexOf(opt.tile);
+      if (idx >= 0) p.concealed.splice(idx, 1);
+    }
+    p.melds.push({ kind: 'pung', tiles: [opt.tile, opt.tile, opt.tile], open: true, claimedTile: opt.tile, fromSeat: discarder });
+    p.lastClaimForbiddenDiscard = opt.tile; // 食換 prevention
+    pushLog(state, `${p.name} 碰【${TILE_SHORT_ZH[opt.tile]}】`, 'action');
+    state.activeSeat = claimer;
+    state.phase = 'await_discard';
+    state.turnNumber++;
+    return state;
+  }
+
+  if (opt.kind === 'chow' && opt.chowTiles) {
+    let skipped = false;
+    for (const t of opt.chowTiles) {
+      if (!skipped && t === opt.tile) {
+        skipped = true;
+        continue;
+      }
+      const idx = p.concealed.indexOf(t);
+      if (idx >= 0) p.concealed.splice(idx, 1);
+    }
+    p.melds.push({ kind: 'chow', tiles: [...opt.chowTiles], open: true, claimedTile: opt.tile, fromSeat: discarder });
+    p.lastClaimForbiddenDiscard = opt.tile;
+    pushLog(state, `${p.name} 上【${opt.chowTiles.map((x) => TILE_SHORT_ZH[x]).join('')}】`, 'action');
+    state.activeSeat = claimer;
+    state.phase = 'await_discard';
+    state.turnNumber++;
+    return state;
+  }
+
+  if (opt.kind === 'ming_kong') {
+    for (let k = 0; k < 3; k++) {
+      const idx = p.concealed.indexOf(opt.tile);
+      if (idx >= 0) p.concealed.splice(idx, 1);
+    }
+    p.melds.push({ kind: 'ming_kong', tiles: [opt.tile, opt.tile, opt.tile, opt.tile], open: true, claimedTile: opt.tile, fromSeat: discarder });
+    pushLog(state, `${p.name} 明槓【${TILE_SHORT_ZH[opt.tile]}】`, 'action');
+    const drawRes = drawWithFlowerReplacement(state, claimer, true, 'kong');
+    if (drawRes.endedByFlowerWin) return state;
+    if (!drawRes.tile) return finalizeDraw(state);
+    state.activeSeat = claimer;
+    state.phase = 'await_discard';
+    state.turnNumber++;
+    return state;
+  }
+
+  return state;
+}
+
+function advanceTurnAndDraw(state: GameState, nextSeat: SeatIndex): GameState {
+  if (state.wall.length === 0) {
+    return finalizeDraw(state);
+  }
+  state.activeSeat = nextSeat;
+  state.turnNumber++;
+  state.pendingClaim = null;
+
+  const drawRes = drawWithFlowerReplacement(state, nextSeat, false, 'wall');
+  if (drawRes.endedByFlowerWin) return state;
+  if (!drawRes.tile) return finalizeDraw(state);
+
+  state.phase = 'await_discard';
+  return state;
+}
+
+/** Human responds to a pending claim prompt (`hu`, `pung`, `ming_kong`, `chow`, or `pass`). */
+export function resolveHumanClaim(
+  prevState: GameState,
+  action: 'hu' | 'pass' | 'pung' | 'ming_kong' | 'chow',
+  chowTiles?: [StandardTileId, StandardTileId, StandardTileId],
+): GameState {
+  const state = cloneState(prevState);
+  const prompt = state.pendingClaim;
+  if (!prompt) return state;
+
+  if (action === 'hu') {
+    return finalizeWin(state, 0, prompt.discarder, prompt.tile, prompt.isQiangGang);
+  }
+
+  // Record human call vs pass EV decision if it wasn't a missed Hu
+  if (!prompt.canHu && (prompt.canPung || prompt.canMingKong || prompt.chowOptions.length > 0)) {
+    const opts: CallOption[] = [{ kind: 'pass', labelZh: '過水', tile: prompt.tile }];
+    if (prompt.canPung) opts.push({ kind: 'pung', labelZh: `碰 ${TILE_SHORT_ZH[prompt.tile]}`, tile: prompt.tile });
+    if (prompt.canMingKong) opts.push({ kind: 'ming_kong', labelZh: `明槓 ${TILE_SHORT_ZH[prompt.tile]}`, tile: prompt.tile });
+    for (const c of prompt.chowOptions) {
+      opts.push({ kind: 'chow', labelZh: `上 ${c.map((x) => TILE_SHORT_ZH[x]).join('')}`, tile: prompt.tile, chowTiles: c });
+    }
+    const callReport = analyzeCallOptions(buildCoachContext(state, 0, 'balanced'), opts);
+    const chosenOpt = callReport.options.find(
+      (o) =>
+        o.option.kind === action &&
+        (action !== 'chow' || o.option.chowTiles?.join(',') === chowTiles?.join(',')),
+    );
+    if (chosenOpt) {
+      const evLoss = Math.max(0, Number((callReport.bestOption.netEv - chosenOpt.netEv).toFixed(2)));
+      state.decisionHistory.push({
+        turn: state.turnNumber,
+        kind: 'call',
+        chosenLabel: chosenOpt.option.labelZh,
+        bestLabel: callReport.bestOption.option.labelZh,
+        chosenEv: chosenOpt.netEv,
+        bestEv: callReport.bestOption.netEv,
+        evLoss,
+        grade: gradeEvLoss(evLoss),
+        category: 'call',
+        explanationZh: callReport.summaryZh,
+        handSnapshot: [...state.players[0].concealed],
+        meldsSnapshot: state.players[0].melds.map((m) => ({ ...m, tiles: [...m.tiles] })),
+        wallRemaining: state.wall.length,
+        stanceLabelZh: '鳴牌決策',
+      });
+    }
+  }
+
+  // If human passed a Hu -> enforce 過水!
+  if (prompt.canHu && action === 'pass') {
+    state.players[0].passedWinThisTurn = true;
+    if (state.players[0].declaredTing) state.players[0].permanentlyPassedAfterTing = true;
+  }
+
+  state.pendingClaim = null;
+
+  if (prompt.isQiangGang) {
+    // Human passed robbing add-kong -> original seat draws replacement tile from tail
+    const drawRes = drawWithFlowerReplacement(state, prompt.discarder, true, 'kong');
+    if (drawRes.endedByFlowerWin) return state;
+    if (!drawRes.tile) return finalizeDraw(state);
+    state.activeSeat = prompt.discarder;
+    state.phase = 'await_discard';
+    return state;
+  }
+
+  if (action === 'pung') {
+    return applyClaimToSeat(state, 0, prompt.discarder, { kind: 'pung', labelZh: '碰', tile: prompt.tile });
+  }
+  if (action === 'ming_kong') {
+    return applyClaimToSeat(state, 0, prompt.discarder, { kind: 'ming_kong', labelZh: '明槓', tile: prompt.tile });
+  }
+  if (action === 'chow' && chowTiles) {
+    // Before applying human chow, check if any bot wants to pung/kong (priority: 碰/槓 > 上)
+    for (let offset = 1; offset <= 3; offset++) {
+      const s = ((prompt.discarder + offset) % 4) as SeatIndex;
+      if (s === 0) continue;
+      const bp = state.players[s];
+      if (!bp.declaredTing && bp.concealed.filter((t) => t === prompt.tile).length >= 2) {
+        const opts: CallOption[] = [
+          { kind: 'pass', labelZh: '過水', tile: prompt.tile },
+          { kind: 'pung', labelZh: `碰 ${TILE_SHORT_ZH[prompt.tile]}`, tile: prompt.tile },
+        ];
+        const rep = analyzeCallOptions(buildCoachContext(state, s), opts);
+        if (rep.bestOption.option.kind === 'pung') {
+          return applyClaimToSeat(state, s, prompt.discarder, rep.bestOption.option);
+        }
+      }
+    }
+    return applyClaimToSeat(state, 0, prompt.discarder, { kind: 'chow', labelZh: '上', tile: prompt.tile, chowTiles });
+  }
+
+  // Human passed -> let bots resolve claims or advance turn
+  return resolveBotClaimsAndAdvance(state, prompt.discarder, prompt.tile);
+}
+
+/** Executes ONE AI bot turn (for `state.activeSeat` when `!players[activeSeat].isHuman`). */
+export function stepBotTurn(prevState: GameState): GameState {
+  if (prevState.phase !== 'await_discard') return prevState;
+  const seat = prevState.activeSeat;
+  const p = prevState.players[seat];
+  if (p.isHuman) return prevState;
+
+  // 1. Self-draw Hu!
+  if (canSeatSelfDrawHu(prevState, seat)) {
+    return executeSelfDrawHu(prevState, seat);
+  }
+
+  // 2. If already declared Ting -> forced to discard the exact newly drawn tile!
+  if (p.declaredTing && prevState.lastDrawnTile && p.concealed.includes(prevState.lastDrawnTile)) {
+    return executeDiscard(prevState, seat, prevState.lastDrawnTile, false);
+  }
+
+  // 3. Check An-Kong / Add-Kong
+  const selfKongs = getSelfKongOptions(prevState, seat);
+  if (selfKongs.length > 0) {
+    const kongOpt = selfKongs[0]!;
+    // An-kong is almost always EV+ in HK-TW because of 5x3=15 instant cash bonus!
+    if (kongOpt.kind === 'an_kong') {
+      return executeSelfKong(prevState, seat, 'an_kong', kongOpt.tile);
+    }
+    // Add-kong only if opponent threat is not extreme (avoid 搶槓)
+    const report = analyzeDiscardOptions(buildCoachContext(prevState, seat));
+    if (report.stance !== 'full_fold') {
+      return executeSelfKong(prevState, seat, 'add_kong', kongOpt.tile);
+    }
+  }
+
+  // 4. Pick optimal discard via Coach EV engine with bot's style!
+  const coachCtx = buildCoachContext(prevState, seat);
+  const report = analyzeDiscardOptions(coachCtx);
+  let chosen = report.bestDiscard.tile;
+  // Respect 食換 ban
+  if (chosen === p.lastClaimForbiddenDiscard && report.candidates.length > 1) {
+    chosen = report.candidates[1]!.tile;
+  }
+
+  // Decide whether to declare 聽牌
+  const shouldTing = Boolean(
+    !p.declaredTing &&
+      report.bestDiscard.tile === chosen &&
+      report.tingRecommendation?.canTing &&
+      report.tingRecommendation.shouldTing,
+  );
+
+  return executeDiscard(prevState, seat, chosen, shouldTing);
+}

@@ -1,0 +1,45 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Noto Sans TC', system-ui, -apple-system, sans-serif;
+    background: radial-gradient(circle at 50% 0%, #0e2a23 0%, #071411 65%, #040c0a 100%);
+    color: #eaf3ef;
+    min-height: 100vh;
+  }
+
+  .font-mono-num {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom sleek dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(6, 20, 16, 0.5);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(52, 211, 153, 0.28);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(52, 211, 153, 0.48);
+}
+
+/* Authentic Mahjong felt texture pattern */
+.mahjong-felt {
+  background-color: #0b3328;
+  background-image:
+    radial-gradient(ellipse at center, rgba(22, 101, 78, 0.48) 0%, rgba(7, 36, 28, 0.92) 85%),
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.012) 0px,
+      rgba(255, 255, 255, 0.012) 1px,
+      transparent 1px,
+      transparent 4px
+    );
+}

@@ -1,0 +1,837 @@
+/**
+ * Complete HK-Style Taiwanese 16-Tile Mahjong Min/Max EV Coach & AI Bot Engine.
+ * Integrates:
+ * - Exact 16-tile Shanten & Ukeire + 2nd-order improvement quality
+ * - HK-TW Faan Potential & Exact Tenpai Expected Value (respecting user's exact scoring chart!)
+ * - Defense / Deal-In Danger + La (拉) streak stakes
+ * - Call (上/碰/明槓/暗槓/加槓) vs Pass EV comparison
+ * - Ting (報聽 +5番) vs Silent Tenpai (默聽) EV comparison
+ * - Human decision grading (EV Loss, S/A/B/C/D rank, Chinese coaching explanations)
+ */
+
+import {
+  findWinningWaits,
+  isTripletOrKong,
+  type Meld,
+} from './handDecomposer';
+import {
+  analyzeOpponentThreats,
+  evaluateTileSafety,
+  type OpponentPublicView,
+  type OpponentThreatRead,
+  type TileSafetyAnalysis,
+} from './defense';
+import {
+  DEFAULT_RULES_CONFIG,
+  getFaanValue,
+  type RulesConfig,
+} from './rulesConfig';
+import {
+  scoreWinningHand,
+  type LaDebt,
+} from './scoring';
+import {
+  computeSecondOrderQuality,
+  computeShanten,
+  computeUkeire,
+  type HandShapeType,
+  type UkeireTile,
+} from './shanten';
+import {
+  TILE_SHORT_ZH,
+  countsFromIds,
+  isDragonTile,
+  isHonorTile,
+  isSeatFlower,
+  isTerminal,
+  isTerminalOrHonor,
+  isWindTile,
+  parseSuited,
+  seatWindTile,
+  tileToIndex,
+  type BonusTileId,
+  type SeatIndex,
+  type StandardTileId,
+  type Suit,
+  type WindId,
+} from './tiles';
+
+export type BotStyle = 'balanced' | 'aggressive' | 'defensive';
+export type TacticalStance = 'all_in_attack' | 'balanced_push' | 'cautious_pivot' | 'full_fold';
+
+export interface CoachContext {
+  heroSeat: SeatIndex;
+  seatWind: SeatIndex;
+  roundWind: WindId;
+  isDealer: boolean;
+  dealerStreak: number;
+  concealed: readonly StandardTileId[]; // 17 tiles when choosing discard, 16 tiles when choosing claim
+  declaredMelds: readonly Meld[];
+  revealedFlowers: readonly BonusTileId[];
+  declaredTing: boolean;
+  opponents: readonly OpponentPublicView[];
+  laDebts: readonly LaDebt[];
+  wallRemaining: number;
+  totalTableDiscards: number;
+  allTableDiscardsAfterTing?: readonly StandardTileId[];
+  visibleCounts: Uint8Array; // all visible tiles (hero hand + all melds + all discards)
+  config?: RulesConfig;
+  botStyle?: BotStyle;
+}
+
+export interface DiscardEvaluation {
+  tile: StandardTileId;
+  shanten: number;
+  bestShape: HandShapeType;
+  ukeireCount: number;
+  ukeireTiles: UkeireTile[];
+  secondOrderQuality: number;
+  expectedWinFaan: number; // estimated total faan + base if this hand wins
+  winProbability: number; // 0..0.95
+  safety: TileSafetyAnalysis;
+  netEv: number; // unified min/max EV score (higher = better)
+  targetPatterns: string[]; // e.g. ['門清自摸(8)', '混一色路線', '平胡']
+  tags: string[]; // concise decision badges
+  reasonZh: string;
+}
+
+export interface TingRecommendation {
+  canTing: boolean;
+  shouldTing: boolean;
+  tingEv: number;
+  silentEv: number;
+  waits: StandardTileId[];
+  waitCopiesRemaining: number;
+  avgFaanWithTing: number;
+  avgFaanSilent: number;
+  reasonZh: string;
+}
+
+export interface DiscardAdviceReport {
+  stance: TacticalStance;
+  stanceLabelZh: string;
+  stanceSummaryZh: string;
+  threats: OpponentThreatRead[];
+  candidates: DiscardEvaluation[]; // sorted best -> worst
+  bestDiscard: DiscardEvaluation;
+  safestDiscard: DiscardEvaluation;
+  mostEfficientDiscard: DiscardEvaluation;
+  tingRecommendation?: TingRecommendation;
+}
+
+export interface CallOption {
+  kind: 'pass' | 'chow' | 'pung' | 'ming_kong' | 'an_kong' | 'add_kong';
+  labelZh: string;
+  tile: StandardTileId;
+  chowTiles?: [StandardTileId, StandardTileId, StandardTileId];
+}
+
+export interface CallEvaluation {
+  option: CallOption;
+  netEv: number;
+  shantenAfter: number;
+  ukeireAfter: number;
+  expectedFaanAfter: number;
+  instantCashBonus: number;
+  bestDiscardAfter?: StandardTileId;
+  reasonZh: string;
+}
+
+export interface CallAdviceReport {
+  options: CallEvaluation[]; // sorted best -> worst
+  bestOption: CallEvaluation;
+  summaryZh: string;
+}
+
+const STYLE_MODIFIERS: Record<BotStyle, { attack: number; defense: number; faanBias: number }> = {
+  balanced: { attack: 1.0, defense: 1.0, faanBias: 1.0 },
+  aggressive: { attack: 1.25, defense: 0.65, faanBias: 1.28 },
+  defensive: { attack: 0.85, defense: 1.45, faanBias: 0.9 },
+};
+
+/**
+ * Estimates the expected winning faan (+ base) of a 16-tile post-discard hand under the user's exact HK-TW chart!
+ * - If Tenpai (shanten === 0): runs the EXACT HK-TW scorer over every actual waiting tile weighted by remaining copies!
+ * - If shanten >= 1: uses HK-TW pattern trajectory analysis (混一色/清一色/對對胡/平胡/無字花大平胡/門清自摸 8番/斷么九/缺一門/三元/風刻/般高/三相逢/嚦咕/十六不搭).
+ */
+export function estimateExpectedWinFaan(
+  concealed16: readonly StandardTileId[],
+  ctx: CoachContext,
+  shanten: number,
+  bestShape: HandShapeType,
+  ukeireTiles: readonly UkeireTile[],
+): { expectedFaan: number; patterns: string[] } {
+  const config = ctx.config ?? DEFAULT_RULES_CONFIG;
+  const f = (id: string) => getFaanValue(id, config);
+  const patterns: string[] = [];
+
+  // Exact scoring when Tenpai!
+  if (shanten === 0 && ukeireTiles.length > 0) {
+    let weightedSum = 0;
+    let totalW = 0;
+    const seenPatterns = new Set<string>();
+
+    for (const u of ukeireTiles) {
+      const weight = Math.max(0.25, u.remaining);
+      const testHand = [...concealed16, u.tile];
+      const selfRes = scoreWinningHand({
+        concealed: testHand,
+        declaredMelds: ctx.declaredMelds,
+        winningTile: u.tile,
+        selfDraw: true,
+        seatWind: ctx.seatWind,
+        roundWind: ctx.roundWind,
+        isDealer: ctx.isDealer,
+        dealerStreak: ctx.dealerStreak,
+        revealedFlowers: ctx.revealedFlowers,
+        declaredTing: ctx.declaredTing,
+        totalTableDiscards: ctx.totalTableDiscards,
+        config,
+      });
+      const ronRes = scoreWinningHand({
+        concealed: testHand,
+        declaredMelds: ctx.declaredMelds,
+        winningTile: u.tile,
+        selfDraw: false,
+        seatWind: ctx.seatWind,
+        roundWind: ctx.roundWind,
+        isDealer: ctx.isDealer,
+        dealerStreak: ctx.dealerStreak,
+        revealedFlowers: ctx.revealedFlowers,
+        declaredTing: ctx.declaredTing,
+        totalTableDiscards: ctx.totalTableDiscards,
+        config,
+      });
+
+      // In HK-TW: self-draw pays 3x! Blend ~40% self-draw (x3 value) + 60% ron (x1 value)
+      const blendedValue = 0.42 * (selfRes.totalWithBase * 2.55) + 0.58 * ronRes.totalWithBase;
+      weightedSum += weight * blendedValue;
+      totalW += weight;
+
+      for (const it of selfRes.items) {
+        if (it.faan >= 5) seenPatterns.add(`${it.name}(${it.faan})`);
+      }
+    }
+
+    return {
+      expectedFaan: totalW > 0 ? weightedSum / totalW : config.baseFaan + 8,
+      patterns: [...seenPatterns].slice(0, 4),
+    };
+  }
+
+  // Heuristic HK-TW Faan Potential for shanten >= 1
+  const openMelds = ctx.declaredMelds.filter((m) => m.open);
+  const isConcealed = openMelds.length === 0;
+  const allTiles: StandardTileId[] = [...concealed16];
+  for (const m of ctx.declaredMelds) allTiles.push(...m.tiles);
+  const counts = countsFromIds(concealed16);
+
+  let faan = config.baseFaan;
+
+  // Flowers & Dealer
+  let flowerFaan = 0;
+  for (const fl of ctx.revealedFlowers) {
+    flowerFaan += isSeatFlower(fl, ctx.seatWind) ? f('zheng_hua') : f('lan_hua');
+  }
+  faan += flowerFaan;
+  if (ctx.isDealer) faan += 2 * ctx.dealerStreak + 1;
+
+  // Concealed bonus (HK-TW 門清自摸 = 8 is HUGE! Keep it visible in EV!)
+  if (isConcealed) {
+    faan += f('men_qian_qing') * 0.55 + f('men_qing_zi_mo') * 0.45;
+    patterns.push(`門清自摸潛力(${f('men_qing_zi_mo')})`);
+  }
+
+  // Special hand trajectories
+  if (bestShape === 'ligu') {
+    faan += f('li_gu_li_gu') * 0.85;
+    patterns.push(`嚦咕嚦咕(${f('li_gu_li_gu')})`);
+  } else if (bestShape === 'shiliubuda') {
+    faan += f('shi_liu_bu_da') * 0.85;
+    patterns.push(`十六不搭(${f('shi_liu_bu_da')})`);
+  } else if (bestShape === 'shisanyao') {
+    faan += f('shi_san_yao') * 0.85;
+    patterns.push(`十三么(${f('shi_san_yao')})`);
+  }
+
+  // Suit distribution -> 清一色 (80) / 混一色 (30) / 缺一門 (5)
+  const suitCounts: Record<Suit, number> = { wan: 0, tong: 0, suo: 0 };
+  let honorCount = 0;
+  let terminalOrHonorCount = 0;
+  for (const t of allTiles) {
+    const ps = parseSuited(t);
+    if (ps) suitCounts[ps.suit]++;
+    else if (isHonorTile(t)) honorCount++;
+    if (isTerminalOrHonor(t)) terminalOrHonorCount++;
+  }
+
+  const sortedSuits = (['wan', 'tong', 'suo'] as const)
+    .map((s) => ({ suit: s, count: suitCounts[s] }))
+    .sort((a, b) => b.count - a.count);
+  const topSuit = sortedSuits[0]!;
+  const secondSuit = sortedSuits[1]!;
+
+  if (topSuit.count >= 13 && honorCount === 0) {
+    faan += f('qing_yi_se') * (topSuit.count >= 15 ? 0.82 : 0.45);
+    patterns.push(`清一色路線(${f('qing_yi_se')})`);
+  } else if (topSuit.count + honorCount >= 13 && honorCount > 0) {
+    faan += f('hun_yi_se') * (topSuit.count + honorCount >= 15 ? 0.85 : 0.48);
+    patterns.push(`混一色路線(${f('hun_yi_se')})`);
+  } else if (topSuit.count + secondSuit.count >= 15 && honorCount === 0) {
+    faan += f('que_yi_men') * 0.75 + f('wu_zi');
+    patterns.push(`缺一門(${f('que_yi_men')})`);
+  }
+
+  // 斷么九 (5) + 無字 (1)
+  if (terminalOrHonorCount <= 1) {
+    faan += (f('duan_yao_jiu') + f('wu_zi')) * (terminalOrHonorCount === 0 ? 0.9 : 0.45);
+    patterns.push(`斷么九(${f('duan_yao_jiu')})`);
+  }
+
+  // 無字花大平胡 (15) / 平胡 (5)
+  const openTriplets = ctx.declaredMelds.filter(isTripletOrKong).length;
+  let concealedTriplets = 0;
+  let pairCount = 0;
+  for (let i = 0; i < 34; i++) {
+    if (counts[i]! >= 3) concealedTriplets++;
+    else if (counts[i] === 2) pairCount++;
+  }
+
+  if (openTriplets === 0 && concealedTriplets === 0) {
+    if (honorCount === 0 && ctx.revealedFlowers.length === 0) {
+      faan += f('wu_zi_hua_da_ping_hu') * 0.55;
+      patterns.push(`無字花大平胡(${f('wu_zi_hua_da_ping_hu')})`);
+    } else {
+      faan += f('ping_hu') * 0.55;
+      patterns.push(`平胡(${f('ping_hu')})`);
+    }
+  } else if (honorCount === 0 && ctx.revealedFlowers.length === 0) {
+    faan += f('wu_zi_hua') * 0.7;
+  }
+
+  // 對對胡 (30) + 暗刻潛力
+  const totalPungUnits = openTriplets + concealedTriplets;
+  if (ctx.declaredMelds.every(isTripletOrKong) && totalPungUnits + pairCount >= 5) {
+    const probDui = totalPungUnits >= 4 ? 0.85 : totalPungUnits === 3 ? 0.52 : 0.25;
+    faan += f('dui_dui_hu') * probDui;
+    if (probDui >= 0.45) patterns.push(`對對胡路線(${f('dui_dui_hu')})`);
+  }
+  if (concealedTriplets >= 3) {
+    faan += f('san_an_ke') * 0.7;
+    patterns.push(`三暗刻(${f('san_an_ke')})`);
+  } else if (concealedTriplets === 2) {
+    faan += f('liang_an_ke') * 0.65;
+  }
+
+  // Honors value (三元牌 / 正位正圈風)
+  const myWindIdx = tileToIndex(seatWindTile(ctx.seatWind));
+  const rWindIdx = tileToIndex(ctx.roundWind);
+  for (let i = 27; i < 34; i++) {
+    const hasMeld = ctx.declaredMelds.some((m) => isTripletOrKong(m) && tileToIndex(m.tiles[0]!) === i);
+    const c = counts[i]!;
+    const mult = hasMeld || c >= 3 ? 1.0 : c === 2 ? 0.45 : 0;
+    if (mult === 0) continue;
+    if (i >= 31) faan += f('san_yuan_pai') * mult;
+    else {
+      let wf = f('zi_si_feng');
+      if (i === myWindIdx) wf += f('zheng_wei_zi');
+      if (i === rWindIdx) wf += f('zheng_quan_zi');
+      faan += wf * mult;
+    }
+  }
+
+  // Sequence bonus potential: 一般高 / 三相逢 / 清龍 / 雜龍
+  let hasYiBanGaoPotential = false;
+  for (let s = 0; s < 3; s++) {
+    for (let r = 0; r <= 6; r++) {
+      const b = s * 9 + r;
+      if (counts[b]! >= 2 && counts[b + 1]! >= 2 && counts[b + 2]! >= 2) {
+        hasYiBanGaoPotential = true;
+      }
+    }
+  }
+  if (hasYiBanGaoPotential) {
+    faan += f('yi_ban_gao') * 0.85;
+    patterns.push(`一般高(${f('yi_ban_gao')})`);
+  }
+
+  // Self-draw 3x payout boost blended into expected value (~1.55x average payout multiplier)
+  const payoutMultiplier = isConcealed ? 1.65 : 1.45;
+  return {
+    expectedFaan: Number((faan * payoutMultiplier).toFixed(1)),
+    patterns: patterns.slice(0, 4),
+  };
+}
+
+/** Estimates win probability based on shanten, ukeire, and remaining wall draws. */
+function estimateWinProbability(shanten: number, ukeireCount: number, wallRemaining: number): number {
+  const myDrawsLeft = Math.max(1, Math.floor(wallRemaining / 4));
+  if (shanten < 0) return 1.0;
+  if (ukeireCount <= 0) return 0.01;
+
+  // Approximate probability of advancing each step within remaining turns
+  const perDrawHit = Math.min(0.45, ukeireCount / Math.max(18, wallRemaining));
+  if (shanten === 0) {
+    // Can win on self-draw OR any opponent discard (~3.2x effective draws)
+    const effectiveChances = Math.min(28, myDrawsLeft * 3.0);
+    return Math.min(0.92, 1 - Math.pow(1 - perDrawHit, effectiveChances));
+  }
+  if (shanten === 1) {
+    const pReachTenpai = 1 - Math.pow(1 - perDrawHit, Math.max(1, myDrawsLeft * 0.7));
+    return Math.min(0.68, pReachTenpai * 0.58);
+  }
+  if (shanten === 2) {
+    const pAdvance = 1 - Math.pow(1 - perDrawHit, Math.max(1, myDrawsLeft * 0.45));
+    return Math.min(0.38, pAdvance * 0.28);
+  }
+  return Math.max(0.02, Math.min(0.18, (ukeireCount / 140) * Math.pow(0.42, shanten - 2)));
+}
+
+/**
+ * Full Min/Max EV Discard Analysis for a 17-tile hand (or post-draw turn).
+ */
+export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
+  const config = ctx.config ?? DEFAULT_RULES_CONFIG;
+  const style = STYLE_MODIFIERS[ctx.botStyle ?? 'balanced'];
+  const threats = analyzeOpponentThreats(
+    ctx.opponents,
+    ctx.heroSeat,
+    ctx.laDebts,
+    config.baseFaan,
+    ctx.wallRemaining,
+  );
+  const maxThreat = Math.max(0, ...threats.map((t) => t.threatScore));
+  const maxLaExposure = Math.max(0, ...threats.map((t) => t.laMultiplierImpact));
+
+  // Deduplicate candidate tiles to discard
+  const uniqueTiles = [...new Set(ctx.concealed)];
+  const candidates: DiscardEvaluation[] = [];
+
+  for (const tile of uniqueTiles) {
+    const idx = ctx.concealed.indexOf(tile);
+    const after16 = ctx.concealed.slice(0, idx).concat(ctx.concealed.slice(idx + 1));
+
+    const uke = computeUkeire(after16, ctx.declaredMelds.length, ctx.visibleCounts);
+    const secondOrder = computeSecondOrderQuality(after16, ctx.declaredMelds.length, ctx.visibleCounts, uke);
+    const { expectedFaan, patterns } = estimateExpectedWinFaan(
+      after16,
+      ctx,
+      uke.shanten,
+      uke.bestShape,
+      uke.improvingTiles,
+    );
+    const winProb = estimateWinProbability(uke.shanten, uke.totalRemaining, ctx.wallRemaining);
+    const safety = evaluateTileSafety(
+      tile,
+      ctx.opponents,
+      threats,
+      ctx.visibleCounts,
+      ctx.allTableDiscardsAfterTing,
+    );
+
+    // Core Min/Max Net EV Formula:
+    // Offense Value = P(win) * E[WinValue] + efficiency tie-breakers
+    // Defense Cost  = E[DealInLoss] * (pressure multiplier when behind in shanten or under La threat)
+    const offenseEv =
+      winProb * expectedFaan * style.attack +
+      Math.max(0, 4 - uke.shanten) * 1.4 +
+      (uke.totalRemaining * 0.16 + secondOrder * 0.05) * (uke.shanten <= 1 ? 1.3 : 0.8);
+
+    // Extra defense urgency when hero is far from tenpai while opponent is threatening / Ting / holding La
+    const defenseMultiplier =
+      style.defense *
+      (uke.shanten >= 3 && maxThreat >= 0.65
+        ? 1.85
+        : uke.shanten === 2 && maxThreat >= 0.75
+          ? 1.5
+          : uke.shanten === 0
+            ? 0.85
+            : 1.15);
+
+    // Opportunity cost of folding when NOT tenpai: avoiding deal-in is worth even more if wall is shallow
+    const defenseCost = safety.expectedDealInLoss * defenseMultiplier * (ctx.wallRemaining <= 24 ? 1.25 : 1.0);
+
+    // Slight shape preference bonus for flexible center tiles & keeping pairs when appropriate
+    const netEv = Number((offenseEv - defenseCost).toFixed(2));
+
+    const tags: string[] = [];
+    if (uke.shanten === 0) tags.push(`聽牌 (${uke.totalRemaining}張)`);
+    else tags.push(`${uke.shanten}向聽 · ${uke.totalRemaining}張`);
+    if (safety.safetyTags.length > 0) tags.push(safety.safetyTags[0]!);
+    if (safety.dangerScore >= 40) tags.push(`危險度 ${safety.dangerScore}%`);
+
+    let reasonZh = '';
+    if (uke.shanten === 0) {
+      reasonZh = `切 ${TILE_SHORT_ZH[tile]} 即聽牌，有效張 ${uke.totalRemaining} 枚，預期價值約 ${Math.round(expectedFaan)} 分`;
+    } else if (safety.dangerScore <= 12 && maxThreat >= 0.65 && uke.shanten >= 2) {
+      reasonZh = `對手進攻壓力高，切 ${TILE_SHORT_ZH[tile]} 安全避銃 (${safety.safetyTags.join('、') || '低風險'})`;
+    } else {
+      reasonZh = `切 ${TILE_SHORT_ZH[tile]} 維持 ${uke.shanten} 向聽，保留 ${uke.totalRemaining} 枚進張${patterns[0] ? `，朝 ${patterns[0]} 發展` : ''}`;
+    }
+
+    candidates.push({
+      tile,
+      shanten: uke.shanten,
+      bestShape: uke.bestShape,
+      ukeireCount: uke.totalRemaining,
+      ukeireTiles: uke.improvingTiles,
+      secondOrderQuality: Number(secondOrder.toFixed(1)),
+      expectedWinFaan: expectedFaan,
+      winProbability: Number(winProb.toFixed(3)),
+      safety,
+      netEv,
+      targetPatterns: patterns,
+      tags,
+      reasonZh,
+    });
+  }
+
+  candidates.sort((a, b) => b.netEv - a.netEv);
+  const bestDiscard = candidates[0]!;
+  const safestDiscard = [...candidates].sort((a, b) => a.safety.expectedDealInLoss - b.safety.expectedDealInLoss)[0]!;
+  const mostEfficientDiscard = [...candidates].sort((a, b) => {
+    if (a.shanten !== b.shanten) return a.shanten - b.shanten;
+    if (b.ukeireCount !== a.ukeireCount) return b.ukeireCount - a.ukeireCount;
+    return b.secondOrderQuality - a.secondOrderQuality;
+  })[0]!;
+
+  // Determine overall tactical stance (攻守判定)
+  let stance: TacticalStance = 'balanced_push';
+  let stanceLabelZh = '平衡推進';
+  let stanceSummaryZh = '牌效與安全兼顧，優先最大化進張與番數期望值。';
+
+  const bestShanten = mostEfficientDiscard.shanten;
+  if (bestShanten === 0 && (maxThreat < 0.75 || bestDiscard.expectedWinFaan >= 22)) {
+    stance = 'all_in_attack';
+    stanceLabelZh = '全攻對日';
+    stanceSummaryZh = `已達聽牌且打點充足（約 ${Math.round(bestDiscard.expectedWinFaan)} 分期望），優先爭取自摸收三家或食胡。`;
+  } else if (
+    (maxThreat >= 0.8 && bestShanten >= 2) ||
+    (maxLaExposure >= 15 && maxThreat >= 0.65 && bestShanten >= 2)
+  ) {
+    stance = 'full_fold';
+    stanceLabelZh = '全守棄和';
+    stanceSummaryZh =
+      maxLaExposure >= 15
+        ? `對方威脅極高且身負拉數風險（加權損失 +${maxLaExposure}），自身尚有 ${bestShanten} 向聽，強烈建議切安全現物避銃！`
+        : `他家已報聽或逼近聽牌，自身尚有 ${bestShanten} 向聽，建議優先切安全牌棄和保分。`;
+  } else if (maxThreat >= 0.6 && bestShanten >= 1) {
+    stance = 'cautious_pivot';
+    stanceLabelZh = '兜牌攻守';
+    stanceSummaryZh = '場上存在一定放銃風險，優先切較安全張並保留進張，避免硬衝高危生張。';
+  }
+
+  // Evaluate Ting (報聽 +5番) recommendation if bestDiscard reaches Tenpai and hero hasn't Ting'd yet
+  let tingRecommendation: TingRecommendation | undefined;
+  if (!ctx.declaredTing && bestDiscard.shanten === 0) {
+    const idx = ctx.concealed.indexOf(bestDiscard.tile);
+    const after16 = ctx.concealed.slice(0, idx).concat(ctx.concealed.slice(idx + 1));
+    tingRecommendation = evaluateTingDecision(after16, ctx, bestDiscard.ukeireTiles, threats);
+  }
+
+  return {
+    stance,
+    stanceLabelZh,
+    stanceSummaryZh,
+    threats,
+    candidates,
+    bestDiscard,
+    safestDiscard,
+    mostEfficientDiscard,
+    tingRecommendation,
+  };
+}
+
+/**
+ * Evaluates whether declaring 聽牌 (報聽 +5番, locks hand & prevents folding) beats staying silent (默聽).
+ */
+export function evaluateTingDecision(
+  concealed16: readonly StandardTileId[],
+  ctx: CoachContext,
+  ukeireTiles: readonly UkeireTile[],
+  threats: readonly OpponentThreatRead[],
+): TingRecommendation {
+  const config = ctx.config ?? DEFAULT_RULES_CONFIG;
+  const tingBonus = getFaanValue('ting_pai', config);
+  const waits = findWinningWaits(concealed16, ctx.declaredMelds);
+  const waitCopiesRemaining = ukeireTiles.reduce((s, u) => s + u.remaining, 0);
+
+  if (waits.length === 0) {
+    return {
+      canTing: false,
+      shouldTing: false,
+      tingEv: 0,
+      silentEv: 0,
+      waits: [],
+      waitCopiesRemaining: 0,
+      avgFaanWithTing: 0,
+      avgFaanSilent: 0,
+      reasonZh: '尚未聽牌',
+    };
+  }
+
+  const baseEval = estimateExpectedWinFaan(concealed16, ctx, 0, 'standard', ukeireTiles);
+  const avgFaanSilent = baseEval.expectedFaan;
+  const avgFaanWithTing = avgFaanSilent + tingBonus * 1.5;
+
+  const winProbSilent = estimateWinProbability(0, waitCopiesRemaining, ctx.wallRemaining);
+  // Declaring Ting alerts opponents slightly (they defend harder -> ~12% lower ron rate)
+  const winProbTing = winProbSilent * 0.88;
+
+  // Risk of locking hand when opponents are threatening (cannot fold dangerous draws!)
+  const maxThreat = Math.max(0, ...threats.map((t) => t.threatScore));
+  const maxLoss = Math.max(10, ...threats.map((t) => t.estimatedFaan + t.laMultiplierImpact));
+  const lockRiskPenalty = maxThreat * 0.22 * maxLoss * (ctx.wallRemaining > 20 ? 1.1 : 0.7);
+
+  // Flexibility bonus of staying silent if hand has few waits (<= 3 remaining) or can upgrade to 清一色/對對胡
+  const badWaitPenalty = waitCopiesRemaining <= 3 ? 4.5 : 0;
+
+  const tingEv = Number((winProbTing * avgFaanWithTing - lockRiskPenalty).toFixed(2));
+  const silentEv = Number((winProbSilent * avgFaanSilent + badWaitPenalty).toFixed(2));
+  const shouldTing = tingEv > silentEv;
+
+  const reasonZh = shouldTing
+    ? `剩餘 ${waitCopiesRemaining} 枚好形聽張，報聽多賺 ${tingBonus} 番（自摸更收三家），期望值 +${(tingEv - silentEv).toFixed(1)} 優於默聽。`
+    : waitCopiesRemaining <= 3
+      ? `聽張僅餘 ${waitCopiesRemaining} 枚偏窄，鎖死手牌風險大，建議默聽保留轉張或棄和彈性。`
+      : `對手攻勢威脅較大，宣告報聽將無法轉張棄和，建議默聽保持攻守主動權。`;
+
+  return {
+    canTing: true,
+    shouldTing,
+    tingEv,
+    silentEv,
+    waits,
+    waitCopiesRemaining,
+    avgFaanWithTing: Number(avgFaanWithTing.toFixed(1)),
+    avgFaanSilent: Number(avgFaanSilent.toFixed(1)),
+    reasonZh,
+  };
+}
+
+/**
+ * Evaluates Call decisions (過水 vs 上 / 碰 / 明槓 / 暗槓 / 加槓) with exact HK-TW EV math!
+ */
+export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOption[]): CallAdviceReport {
+  const config = ctx.config ?? DEFAULT_RULES_CONFIG;
+  const results: CallEvaluation[] = [];
+
+  for (const opt of options) {
+    if (opt.kind === 'pass') {
+      // Evaluate current 16-tile hand as-is
+      const uke = computeUkeire(ctx.concealed, ctx.declaredMelds.length, ctx.visibleCounts);
+      const { expectedFaan } = estimateExpectedWinFaan(
+        ctx.concealed,
+        ctx,
+        uke.shanten,
+        uke.bestShape,
+        uke.improvingTiles,
+      );
+      const winProb = estimateWinProbability(uke.shanten, uke.totalRemaining, ctx.wallRemaining);
+      const netEv = Number(
+        (winProb * expectedFaan + Math.max(0, 4 - uke.shanten) * 1.4 + uke.totalRemaining * 0.14).toFixed(2),
+      );
+      results.push({
+        option: opt,
+        netEv,
+        shantenAfter: uke.shanten,
+        ukeireAfter: uke.totalRemaining,
+        expectedFaanAfter: expectedFaan,
+        instantCashBonus: 0,
+        reasonZh:
+          ctx.declaredMelds.every((m) => !m.open)
+            ? `保持門前清（門清自摸高達 ${getFaanValue('men_qing_zi_mo', config)} 番）與防守手牌彈性`
+            : `保留手牌結構，維持 ${uke.shanten} 向聽（${uke.totalRemaining} 枚進張）`,
+      });
+      continue;
+    }
+
+    // Simulate applying the claim
+    const nextConcealed = [...ctx.concealed];
+    const nextMelds = [...ctx.declaredMelds];
+    let instantCashBonus = 0;
+
+    if (opt.kind === 'pung') {
+      for (let k = 0; k < 2; k++) {
+        const idx = nextConcealed.indexOf(opt.tile);
+        if (idx >= 0) nextConcealed.splice(idx, 1);
+      }
+      nextMelds.push({ kind: 'pung', tiles: [opt.tile, opt.tile, opt.tile], open: true, claimedTile: opt.tile });
+    } else if (opt.kind === 'chow' && opt.chowTiles) {
+      let skippedClaimed = false;
+      for (const t of opt.chowTiles) {
+        if (!skippedClaimed && t === opt.tile) {
+          skippedClaimed = true;
+          continue;
+        }
+        const idx = nextConcealed.indexOf(t);
+        if (idx >= 0) nextConcealed.splice(idx, 1);
+      }
+      nextMelds.push({ kind: 'chow', tiles: [...opt.chowTiles], open: true, claimedTile: opt.tile });
+    } else if (opt.kind === 'ming_kong') {
+      for (let k = 0; k < 3; k++) {
+        const idx = nextConcealed.indexOf(opt.tile);
+        if (idx >= 0) nextConcealed.splice(idx, 1);
+      }
+      nextMelds.push({
+        kind: 'ming_kong',
+        tiles: [opt.tile, opt.tile, opt.tile, opt.tile],
+        open: true,
+        claimedTile: opt.tile,
+      });
+    } else if (opt.kind === 'an_kong') {
+      for (let k = 0; k < 4; k++) {
+        const idx = nextConcealed.indexOf(opt.tile);
+        if (idx >= 0) nextConcealed.splice(idx, 1);
+      }
+      nextMelds.push({
+        kind: 'an_kong',
+        tiles: [opt.tile, opt.tile, opt.tile, opt.tile],
+        open: false,
+      });
+      // Instant cash bonus! 暗槓 每家5番 x 3 = 15番 immediate guaranteed profit (per Note 6: only if wall > 0)
+      if (config.enableInstantCash && ctx.wallRemaining > 0) {
+        instantCashBonus = getFaanValue('cash_an_gang', config) * 3;
+      }
+    } else if (opt.kind === 'add_kong') {
+      const idx = nextConcealed.indexOf(opt.tile);
+      if (idx >= 0) nextConcealed.splice(idx, 1);
+      const mIdx = nextMelds.findIndex((m) => m.kind === 'pung' && m.open && m.tiles[0] === opt.tile);
+      if (mIdx >= 0) {
+        nextMelds[mIdx] = {
+          kind: 'add_kong',
+          tiles: [opt.tile, opt.tile, opt.tile, opt.tile],
+          open: true,
+          claimedTile: opt.tile,
+        };
+      }
+    }
+
+    // For chow/pung, player must discard 1 tile -> evaluate best discard using analyzeDiscardOptions!
+    if (opt.kind === 'chow' || opt.kind === 'pung') {
+      const subReport = analyzeDiscardOptions({
+        ...ctx,
+        concealed: nextConcealed,
+        declaredMelds: nextMelds,
+      });
+      const best = subReport.bestDiscard;
+      // Small liquidity penalty for exposing hand (fewer defensive tiles + revealing info)
+      const openInfoPenalty = ctx.declaredMelds.every((m) => !m.open) ? 1.8 : 0.7;
+      const netEv = Number((best.netEv - openInfoPenalty).toFixed(2));
+      results.push({
+        option: opt,
+        netEv,
+        shantenAfter: best.shanten,
+        ukeireAfter: best.ukeireCount,
+        expectedFaanAfter: best.expectedWinFaan,
+        instantCashBonus: 0,
+        bestDiscardAfter: best.tile,
+        reasonZh:
+          best.shanten === 0
+            ? `${opt.labelZh}後切 ${TILE_SHORT_ZH[best.tile]} 立即聽牌（${best.ukeireCount} 枚，預期 ${Math.round(best.expectedWinFaan)} 分）`
+            : `${opt.labelZh}後推進至 ${best.shanten} 向聽（切 ${TILE_SHORT_ZH[best.tile]}，${best.ukeireCount} 枚進張）`,
+      });
+    } else {
+      // Kong draws a replacement tile before discarding -> evaluate current reduced hand + draw value + instant cash!
+      const uke = computeUkeire(nextConcealed, nextMelds.length, ctx.visibleCounts);
+      const { expectedFaan } = estimateExpectedWinFaan(
+        nextConcealed,
+        { ...ctx, declaredMelds: nextMelds },
+        uke.shanten,
+        uke.bestShape,
+        uke.improvingTiles,
+      );
+      const winProb = estimateWinProbability(uke.shanten, uke.totalRemaining, Math.max(0, ctx.wallRemaining - 1));
+      const kongExtraFaan = opt.kind === 'an_kong' ? getFaanValue('an_gang', config) : getFaanValue('ming_gang', config);
+      const netEv = Number(
+        (
+          winProb * (expectedFaan + kongExtraFaan * 1.5) +
+          instantCashBonus * 0.85 + // guaranteed cash bonus is huge!
+          Math.max(0, 4 - uke.shanten) * 1.4 +
+          uke.totalRemaining * 0.14
+        ).toFixed(2),
+      );
+      results.push({
+        option: opt,
+        netEv,
+        shantenAfter: uke.shanten,
+        ukeireAfter: uke.totalRemaining,
+        expectedFaanAfter: expectedFaan + kongExtraFaan,
+        instantCashBonus,
+        reasonZh:
+          instantCashBonus > 0
+            ? `開暗槓即時收現金獎 ${instantCashBonus} 分（三家各${getFaanValue('cash_an_gang', config)}番），且不破門清並加 2 番！`
+            : `開槓補牌加 ${kongExtraFaan} 番並有機會槓摸 (+2番)`,
+      });
+    }
+  }
+
+  results.sort((a, b) => b.netEv - a.netEv);
+  const bestOption = results[0]!;
+  const passEval = results.find((r) => r.option.kind === 'pass');
+  const diff = passEval ? bestOption.netEv - passEval.netEv : 0;
+
+  const summaryZh =
+    bestOption.option.kind === 'pass'
+      ? `建議過水！${bestOption.reasonZh}。`
+      : `建議 ${bestOption.option.labelZh}（期望值領先過水 +${diff.toFixed(1)}），${bestOption.reasonZh}。`;
+
+  return { options: results, bestOption, summaryZh };
+}
+
+// ============================================================
+// Mistake Grading & Decision Review (牌譜覆盤診斷)
+// ============================================================
+
+export type DecisionGrade = 'S' | 'A' | 'B' | 'C' | 'D';
+
+export interface DecisionRecord {
+  turn: number;
+  kind: 'discard' | 'call' | 'ting';
+  chosenLabel: string;
+  bestLabel: string;
+  chosenEv: number;
+  bestEv: number;
+  evLoss: number;
+  grade: DecisionGrade;
+  category: 'efficiency' | 'defense' | 'value' | 'call';
+  explanationZh: string;
+  handSnapshot: StandardTileId[];
+  meldsSnapshot: Meld[];
+  wallRemaining: number;
+  stanceLabelZh: string;
+}
+
+export function gradeEvLoss(evLoss: number): DecisionGrade {
+  if (evLoss <= 0.4) return 'S';
+  if (evLoss <= 1.6) return 'A';
+  if (evLoss <= 3.5) return 'B';
+  if (evLoss <= 6.5) return 'C';
+  return 'D';
+}
+
+export function computeAccuracyScore(records: readonly DecisionRecord[]): {
+  score: number;
+  grade: DecisionGrade;
+  totalEvLoss: number;
+  blunders: number;
+  perfectMoves: number;
+} {
+  if (records.length === 0) {
+    return { score: 100, grade: 'S', totalEvLoss: 0, blunders: 0, perfectMoves: 0 };
+  }
+  const totalEvLoss = records.reduce((s, r) => s + r.evLoss, 0);
+  const avgLoss = totalEvLoss / records.length;
+  const score = Math.max(0, Math.min(100, Math.round(100 - avgLoss * 11)));
+  const grade: DecisionGrade =
+    score >= 92 ? 'S' : score >= 82 ? 'A' : score >= 70 ? 'B' : score >= 55 ? 'C' : 'D';
+  const blunders = records.filter((r) => r.grade === 'C' || r.grade === 'D').length;
+  const perfectMoves = records.filter((r) => r.grade === 'S').length;
+  return {
+    score,
+    grade,
+    totalEvLoss: Number(totalEvLoss.toFixed(1)),
+    blunders,
+    perfectMoves,
+  };
+}
