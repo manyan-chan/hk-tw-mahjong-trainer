@@ -33,6 +33,7 @@ import {
 } from '../engine/coach';
 import {
   buildCoachContext,
+  buildVisibleCounts,
   canSeatSelfDrawHu,
   createNewHand,
   executeDiscard,
@@ -41,16 +42,20 @@ import {
   getSelfKongOptions,
   getTingDiscardCandidates,
   resolveHumanClaim,
+  roundWindTile,
   seatWindOf,
   stepBotTurn,
   type GameState,
   type PlayerState,
 } from '../engine/game';
+import { findWinningWaits } from '../engine/handDecomposer';
 import type { RulesConfig } from '../engine/rulesConfig';
+import { scoreWinningHand } from '../engine/scoring';
 import {
   TILE_SHORT_ZH,
   WIND_ZH,
   WINDS,
+  tileToIndex,
   type SeatIndex,
   type StandardTileId,
 } from '../engine/tiles';
@@ -79,6 +84,19 @@ interface CalloutBanner {
   tone: 'gold' | 'emerald' | 'rose' | 'cyan';
 }
 
+interface WaitTilePreview {
+  tile: StandardTileId;
+  remaining: number;
+  ronFaan: number;
+  selfDrawFaan: number;
+}
+
+interface TenpaiWaitSummary {
+  waits: WaitTilePreview[];
+  totalRemaining: number;
+  isTianDiTing: boolean;
+}
+
 export const TableView: React.FC<TableViewProps> = ({
   config,
   gameState,
@@ -90,6 +108,8 @@ export const TableView: React.FC<TableViewProps> = ({
   const [autoDiscardOnTing, setAutoDiscardOnTing] = useState(true);
   const [tingMode, setTingMode] = useState(false);
   const [hoveredCoachTile, setHoveredCoachTile] = useState<StandardTileId | null>(null);
+  const [hoveredHandTile, setHoveredHandTile] = useState<StandardTileId | null>(null);
+  const [waitsPanelCollapsed, setWaitsPanelCollapsed] = useState(false);
   const [botSpeedMs, setBotSpeedMs] = useState<number>(360);
   const [notifiedHandNumber, setNotifiedHandNumber] = useState<number>(0);
   const [callout, setCallout] = useState<CalloutBanner | null>(null);
@@ -101,10 +121,14 @@ export const TableView: React.FC<TableViewProps> = ({
     setGameState((prev) => ({ ...prev, config }));
   }, [config, setGameState]);
 
-  // Reset peek modal flag on new hand
+  // Reset peek modal & hover preview flags on new hand or turn changes
   useEffect(() => {
     if (gameState.phase !== 'hand_over') setPeekTableOnOver(false);
   }, [gameState.phase, gameState.handNumber]);
+
+  useEffect(() => {
+    setHoveredHandTile(null);
+  }, [gameState.turnNumber, gameState.phase, gameState.handNumber]);
 
   // Notify parent when hand ends so replay history is archived
   useEffect(() => {
@@ -181,6 +205,113 @@ export const TableView: React.FC<TableViewProps> = ({
     [gameState, isHumanTurn],
   );
 
+  const visibleCountsForHero = useMemo(
+    () => buildVisibleCounts(gameState, 0),
+    [gameState],
+  );
+
+  // Build exact wait summary (tiles, unseen remaining counts, and ron/self-draw faan) for any 16-tile-equiv hand
+  const buildWaitSummary = useMemo(() => {
+    return (
+      hand16: readonly StandardTileId[],
+      asTing: boolean,
+      asTianDiTing: boolean,
+    ): TenpaiWaitSummary | null => {
+      const waits = findWinningWaits(hand16, human.melds);
+      if (waits.length === 0) return null;
+      const mySeatWind = seatWindOf(0, gameState.dealerSeat);
+      const rWind = roundWindTile(gameState.roundWindIndex);
+      const isDealer = gameState.dealerSeat === 0;
+
+      let totalRemaining = 0;
+      const items: WaitTilePreview[] = waits.map((w) => {
+        const remaining = Math.max(0, 4 - visibleCountsForHero[tileToIndex(w)]!);
+        totalRemaining += remaining;
+        const testConcealed = [...hand16, w];
+        const baseCtx = {
+          concealed: testConcealed,
+          declaredMelds: human.melds,
+          winningTile: w,
+          seatWind: mySeatWind,
+          roundWind: rWind,
+          isDealer,
+          dealerStreak: gameState.dealerStreak,
+          revealedFlowers: human.flowers,
+          declaredTing: asTing,
+          tianDiTing: asTianDiTing,
+          totalTableDiscards: gameState.totalTableDiscards,
+          config,
+        };
+        const ronFaan = scoreWinningHand({ ...baseCtx, selfDraw: false }).totalFaan;
+        const selfDrawFaan = scoreWinningHand({ ...baseCtx, selfDraw: true }).totalFaan;
+        return { tile: w, remaining, ronFaan, selfDrawFaan };
+      });
+
+      return { waits: items, totalRemaining, isTianDiTing: asTianDiTing };
+    };
+  }, [
+    human.melds,
+    human.flowers,
+    gameState.dealerSeat,
+    gameState.roundWindIndex,
+    gameState.dealerStreak,
+    gameState.totalTableDiscards,
+    visibleCountsForHero,
+    config,
+  ]);
+
+  // Hover-to-preview waits for every discard tile that reaches Tenpai on hero's turn (Mahjong Soul style!)
+  const tenpaiPreviewByDiscard = useMemo(() => {
+    const map = new Map<StandardTileId, TenpaiWaitSummary>();
+    if (!isHumanTurn || human.declaredTing || tingCandidates.length === 0) return map;
+    const isTianDi = human.discards.length === 0 && !gameState.anyMeldOrKongOccurred;
+    for (const cutTile of tingCandidates) {
+      const idx = human.concealed.indexOf(cutTile);
+      if (idx < 0) continue;
+      const after16 = human.concealed.slice(0, idx).concat(human.concealed.slice(idx + 1));
+      const summary = buildWaitSummary(after16, tingMode, tingMode && isTianDi);
+      if (summary) map.set(cutTile, summary);
+    }
+    return map;
+  }, [
+    isHumanTurn,
+    human.declaredTing,
+    human.discards.length,
+    human.concealed,
+    gameState.anyMeldOrKongOccurred,
+    tingCandidates,
+    tingMode,
+    buildWaitSummary,
+  ]);
+
+  // Persistent live waiting-tiles panel when hero is in 聽牌 (or silent tenpai between turns)
+  const activeTenpaiWaits = useMemo(() => {
+    if (gameState.phase === 'hand_over') return null;
+    const expected16Len = (5 - human.melds.length) * 3 + 1;
+    let hand16: StandardTileId[] | null = null;
+    if (human.concealed.length === expected16Len) {
+      hand16 = human.concealed;
+    } else if (isHumanTurn && human.declaredTing && gameState.lastDrawnTile) {
+      const idx = human.concealed.lastIndexOf(gameState.lastDrawnTile);
+      if (idx >= 0 && human.concealed.length - 1 === expected16Len) {
+        hand16 = human.concealed.slice(0, idx).concat(human.concealed.slice(idx + 1));
+      }
+    }
+    if (!hand16) return null;
+    return buildWaitSummary(hand16, human.declaredTing, human.declaredTianDiTing);
+  }, [
+    gameState.phase,
+    gameState.lastDrawnTile,
+    human.concealed,
+    human.melds.length,
+    human.declaredTing,
+    human.declaredTianDiTing,
+    isHumanTurn,
+    buildWaitSummary,
+  ]);
+
+  const hoveredWaitPreview = hoveredHandTile ? tenpaiPreviewByDiscard.get(hoveredHandTile) ?? null : null;
+
   // Live AI Coach EV report
   const discardReport = useMemo(() => {
     if (!coachEnabled || !isHumanTurn) return null;
@@ -232,6 +363,7 @@ export const TableView: React.FC<TableViewProps> = ({
 
     const doTing = tingMode;
     setTingMode(false);
+    setHoveredHandTile(null);
     setGameState((prev) => executeDiscard(prev, 0, tile, doTing));
   };
 
@@ -810,14 +942,16 @@ export const TableView: React.FC<TableViewProps> = ({
                   <span className="text-xs text-amber-100/85 bg-black/35 px-3 py-1 rounded-full border border-white/10">
                     {isHumanTurn
                       ? tingMode
-                        ? '🔔 請點擊高亮手牌以宣告聽牌！'
+                        ? '🔔 滑鼠移至高亮手牌預覽聽張，點擊即可宣告聽牌！'
                         : human.declaredTing
                           ? canSelfHu
                             ? '🏆 自摸可食糊！'
                             : autoDiscardOnTing
                               ? '已報聽 · 自動摸切中'
                               : '已報聽 · 請切出剛摸的牌'
-                          : '輪到你出牌 · 點擊一張手牌切出'
+                          : tingCandidates.length > 0
+                            ? '輪到你出牌 · 移至標記「聽」手牌可預覽待牌'
+                            : '輪到你出牌 · 點擊一張手牌切出'
                       : gameState.phase === 'await_claim'
                         ? '可選擇鳴牌或過水'
                         : gameState.phase === 'hand_over'
@@ -830,87 +964,289 @@ export const TableView: React.FC<TableViewProps> = ({
                 {renderMeldsAndFlowers(p0, 'right')}
               </div>
 
-              {/* Hero 16/17-Tile 3D Upright Hand Rack */}
-              <div className="rounded-2xl bg-gradient-to-b from-black/30 to-black/55 border border-amber-200/15 px-2.5 pt-4 pb-2.5 overflow-x-auto shadow-inner">
-                <div className="flex items-end justify-center gap-[3px] min-w-max">
-                  {heroTilesWithDraw.main.map((tile, i) => {
-                    const evInfo = coachEnabled ? evalByTile.get(tile) : undefined;
-                    const isTingAllowed = !tingMode || tingCandidates.includes(tile);
-                    const isForbidden =
-                      human.lastClaimForbiddenDiscards.includes(tile) &&
-                      human.concealed.some((t) => !human.lastClaimForbiddenDiscards.includes(t));
-                    const isDisabled =
-                      !isHumanTurn ||
-                      isForbidden ||
-                      (human.declaredTing && Boolean(heroTilesWithDraw.drawn)) ||
-                      !isTingAllowed;
+              {/* Persistent Mahjong Soul Waiting Tiles Panel (聽牌中 / 默聽待牌面板) */}
+              {activeTenpaiWaits && (
+                <div className="rounded-2xl bg-[#071613]/92 border border-amber-400/55 px-3 py-2 shadow-[0_6px_24px_rgba(0,0,0,0.65)] backdrop-blur-md">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setWaitsPanelCollapsed((v) => !v)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black cursor-pointer transition ${
+                          human.declaredTing
+                            ? 'bg-gradient-to-r from-rose-500 to-amber-500 text-slate-950 shadow'
+                            : 'bg-amber-400/20 border border-amber-400/50 text-amber-200'
+                        }`}
+                        title="展開 / 收起待牌面板"
+                      >
+                        <BellRing className="w-3 h-3" />
+                        {human.declaredTianDiTing ? '天/地聽中' : human.declaredTing ? '聽牌中' : '默聽待牌'}
+                        {waitsPanelCollapsed ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      </button>
+                      <span className="text-[11px] text-emerald-100/85 font-semibold">
+                        待 <strong className="text-amber-300 font-mono-num">{activeTenpaiWaits.waits.length}</strong> 扉
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-black font-mono-num ${
+                          activeTenpaiWaits.totalRemaining > 0
+                            ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-200'
+                            : 'bg-rose-500/25 border border-rose-400/50 text-rose-200'
+                        }`}
+                      >
+                        {activeTenpaiWaits.totalRemaining > 0
+                          ? `未現共剩 ${activeTenpaiWaits.totalRemaining} 張`
+                          : '空聽（剩 0 張）'}
+                      </span>
+                      {human.permanentlyPassedAfterTing && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[10px] font-bold">
+                          過水 · 僅可自摸
+                        </span>
+                      )}
+                    </div>
 
-                    const highlight =
-                      hoveredCoachTile === tile
-                        ? 'wait'
-                        : tingMode && tingCandidates.includes(tile)
+                    {!waitsPanelCollapsed && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {activeTenpaiWaits.waits.map((w) => (
+                          <div
+                            key={w.tile}
+                            className={`flex items-center gap-1.5 rounded-xl px-2 py-1 border ${
+                              w.remaining === 0
+                                ? 'bg-rose-950/40 border-rose-400/35 opacity-75'
+                                : 'bg-black/45 border-amber-300/25'
+                            }`}
+                          >
+                            <MahjongTile
+                              tile={w.tile}
+                              size="xs"
+                              variant="flat"
+                              highlighted={w.remaining === 0 ? 'danger' : 'wait'}
+                            />
+                            <div className="leading-tight font-mono-num">
+                              <div
+                                className={`text-[11px] font-black ${
+                                  w.remaining === 0
+                                    ? 'text-rose-300'
+                                    : w.remaining >= 3
+                                      ? 'text-emerald-300'
+                                      : 'text-amber-200'
+                                }`}
+                              >
+                                剩 {w.remaining} 張
+                              </div>
+                              <div className="text-[10px] text-emerald-100/70">
+                                {w.ronFaan === w.selfDrawFaan
+                                  ? `${w.ronFaan}番`
+                                  : `食${w.ronFaan}/摸${w.selfDrawFaan}番`}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Hero 16/17-Tile 3D Upright Hand Rack + Hover Wait Preview Popover */}
+              <div className="relative">
+                {/* Mahjong Soul Hover-to-Preview Waiting Tiles Popover */}
+                {hoveredHandTile && hoveredWaitPreview && (
+                  <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2.5 z-30 max-w-[96%]">
+                    <div className="rounded-2xl bg-[#061411]/96 border-2 border-amber-400/80 px-3.5 py-2.5 shadow-[0_14px_38px_rgba(0,0,0,0.88)] backdrop-blur-md space-y-2">
+                      <div className="flex items-center justify-between gap-3 border-b border-amber-300/20 pb-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                              tingMode
+                                ? 'bg-rose-500 text-white'
+                                : 'bg-amber-400 text-slate-950'
+                            }`}
+                          >
+                            {tingMode
+                              ? hoveredWaitPreview.isTianDiTing
+                                ? '天/地聽預覽 (+30番)'
+                                : '報聽預覽 (+5番)'
+                              : '聽牌預覽'}
+                          </span>
+                          <span className="text-xs font-black text-white">
+                            切 <span className="text-amber-300">{TILE_SHORT_ZH[hoveredHandTile]}</span>
+                          </span>
+                        </div>
+                        <span
+                          className={`font-mono-num text-xs font-black ${
+                            hoveredWaitPreview.totalRemaining > 0 ? 'text-emerald-300' : 'text-rose-400'
+                          }`}
+                        >
+                          {hoveredWaitPreview.totalRemaining > 0
+                            ? `待 ${hoveredWaitPreview.waits.length} 扉 · 共剩 ${hoveredWaitPreview.totalRemaining} 張`
+                            : '空聽（剩 0 張）'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-center gap-1.5">
+                        {hoveredWaitPreview.waits.map((w) => (
+                          <div
+                            key={w.tile}
+                            className={`flex flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 border min-w-[54px] ${
+                              w.remaining === 0
+                                ? 'bg-rose-950/45 border-rose-400/35 opacity-75'
+                                : 'bg-black/45 border-white/12'
+                            }`}
+                          >
+                            <MahjongTile
+                              tile={w.tile}
+                              size="xs"
+                              variant="flat"
+                              highlighted={w.remaining === 0 ? 'danger' : 'none'}
+                            />
+                            <span
+                              className={`font-mono-num text-[11px] font-black leading-none mt-0.5 ${
+                                w.remaining === 0
+                                  ? 'text-rose-300'
+                                  : w.remaining >= 3
+                                    ? 'text-emerald-300'
+                                    : 'text-amber-200'
+                              }`}
+                            >
+                              剩{w.remaining}張
+                            </span>
+                            <span className="font-mono-num text-[9px] text-emerald-100/70 leading-none">
+                              {w.ronFaan === w.selfDrawFaan
+                                ? `${w.ronFaan}番`
+                                : `${w.ronFaan}/${w.selfDrawFaan}番`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="rounded-2xl bg-gradient-to-b from-black/30 to-black/55 border border-amber-200/15 px-2.5 pt-4 pb-2.5 overflow-x-auto shadow-inner">
+                  <div className="flex items-end justify-center gap-[3px] min-w-max">
+                    {heroTilesWithDraw.main.map((tile, i) => {
+                      const evInfo = coachEnabled ? evalByTile.get(tile) : undefined;
+                      const canReachTenpai = tenpaiPreviewByDiscard.has(tile);
+                      const isTingAllowed = !tingMode || tingCandidates.includes(tile);
+                      const isForbidden =
+                        human.lastClaimForbiddenDiscards.includes(tile) &&
+                        human.concealed.some((t) => !human.lastClaimForbiddenDiscards.includes(t));
+                      const isDisabled =
+                        !isHumanTurn ||
+                        isForbidden ||
+                        (human.declaredTing && Boolean(heroTilesWithDraw.drawn)) ||
+                        !isTingAllowed;
+
+                      const highlight =
+                        hoveredCoachTile === tile
                           ? 'wait'
-                          : evInfo?.isBest
-                            ? 'best'
-                            : evInfo?.isSafe
-                              ? 'safe'
-                              : evInfo && evInfo.danger >= 40
-                                ? 'danger'
-                                : 'none';
+                          : tingMode && tingCandidates.includes(tile)
+                            ? 'wait'
+                            : evInfo?.isBest
+                              ? 'best'
+                              : evInfo?.isSafe
+                                ? 'safe'
+                                : evInfo && evInfo.danger >= 40
+                                  ? 'danger'
+                                  : canReachTenpai
+                                    ? 'wait'
+                                    : 'none';
 
-                    return (
-                      <MahjongTile
-                        key={`${tile}-${i}`}
-                        tile={tile}
-                        size="md"
-                        variant="upright"
-                        disabled={isDisabled}
-                        highlighted={highlight}
-                        badgeText={
-                          evInfo?.isBest
+                      const badgeText =
+                        tingMode && canReachTenpai
+                          ? '聽'
+                          : evInfo?.isBest
                             ? '最佳'
                             : evInfo?.isSafe
                               ? '安全'
                               : evInfo && evInfo.danger >= 40
                                 ? `危${evInfo.danger}%`
-                                : undefined
-                        }
-                        badgeTone={evInfo?.isBest ? 'emerald' : evInfo?.isSafe ? 'sky' : 'rose'}
-                        onClick={() => handleDiscardClick(tile)}
-                      />
-                    );
-                  })}
+                                : canReachTenpai
+                                  ? '聽'
+                                  : undefined;
 
-                  {/* Separated Newly Drawn Tile (自摸 / 剛摸位) */}
-                  {heroTilesWithDraw.drawn && (
-                    <div className="ml-3 pl-2.5 border-l-2 border-amber-400/40">
-                      {(() => {
-                        const tile = heroTilesWithDraw.drawn;
-                        const evInfo = coachEnabled ? evalByTile.get(tile) : undefined;
-                        const isTingAllowed = !tingMode || tingCandidates.includes(tile);
-                        return (
+                      const badgeTone =
+                        tingMode && canReachTenpai
+                          ? 'amber'
+                          : evInfo?.isBest
+                            ? 'emerald'
+                            : evInfo?.isSafe
+                              ? 'sky'
+                              : evInfo && evInfo.danger >= 40
+                                ? 'rose'
+                                : 'amber';
+
+                      return (
+                        <span
+                          key={`${tile}-${i}`}
+                          className="inline-flex"
+                          onMouseEnter={() => canReachTenpai && setHoveredHandTile(tile)}
+                          onMouseLeave={() => setHoveredHandTile((cur) => (cur === tile ? null : cur))}
+                          onFocus={() => canReachTenpai && setHoveredHandTile(tile)}
+                          onBlur={() => setHoveredHandTile((cur) => (cur === tile ? null : cur))}
+                        >
                           <MahjongTile
                             tile={tile}
                             size="md"
                             variant="upright"
-                            disabled={!isHumanTurn || !isTingAllowed}
-                            highlighted={
-                              hoveredCoachTile === tile
-                                ? 'wait'
-                                : evInfo?.isBest
-                                  ? 'best'
-                                  : evInfo && evInfo.danger >= 40
-                                    ? 'danger'
-                                    : 'drawn'
-                            }
-                            badgeText={evInfo?.isBest ? '模切最佳' : '剛摸'}
-                            badgeTone={evInfo?.isBest ? 'emerald' : 'amber'}
+                            disabled={isDisabled}
+                            highlighted={highlight}
+                            badgeText={badgeText}
+                            badgeTone={badgeTone}
                             onClick={() => handleDiscardClick(tile)}
                           />
-                        );
-                      })()}
-                    </div>
-                  )}
+                        </span>
+                      );
+                    })}
+
+                    {/* Separated Newly Drawn Tile (自摸 / 剛摸位) */}
+                    {heroTilesWithDraw.drawn && (
+                      <div className="ml-3 pl-2.5 border-l-2 border-amber-400/40">
+                        {(() => {
+                          const tile = heroTilesWithDraw.drawn;
+                          const evInfo = coachEnabled ? evalByTile.get(tile) : undefined;
+                          const canReachTenpai = tenpaiPreviewByDiscard.has(tile);
+                          const isTingAllowed = !tingMode || tingCandidates.includes(tile);
+                          return (
+                            <span
+                              className="inline-flex"
+                              onMouseEnter={() => canReachTenpai && setHoveredHandTile(tile)}
+                              onMouseLeave={() => setHoveredHandTile((cur) => (cur === tile ? null : cur))}
+                              onFocus={() => canReachTenpai && setHoveredHandTile(tile)}
+                              onBlur={() => setHoveredHandTile((cur) => (cur === tile ? null : cur))}
+                            >
+                              <MahjongTile
+                                tile={tile}
+                                size="md"
+                                variant="upright"
+                                disabled={!isHumanTurn || !isTingAllowed}
+                                highlighted={
+                                  hoveredCoachTile === tile || (tingMode && canReachTenpai)
+                                    ? 'wait'
+                                    : evInfo?.isBest
+                                      ? 'best'
+                                      : evInfo && evInfo.danger >= 40
+                                        ? 'danger'
+                                        : 'drawn'
+                                }
+                                badgeText={
+                                  tingMode && canReachTenpai
+                                    ? '聽'
+                                    : evInfo?.isBest
+                                      ? '模切最佳'
+                                      : canReachTenpai
+                                        ? '剛摸·聽'
+                                        : '剛摸'
+                                }
+                                badgeTone={evInfo?.isBest && !tingMode ? 'emerald' : 'amber'}
+                                onClick={() => handleDiscardClick(tile)}
+                              />
+                            </span>
+                          );
+                        })()}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
