@@ -64,6 +64,7 @@ export const TableView: React.FC<TableViewProps> = ({
   onHandFinished,
 }) => {
   const [coachEnabled, setCoachEnabled] = useState(true);
+  const [autoDiscardOnTing, setAutoDiscardOnTing] = useState(true);
   const [tingMode, setTingMode] = useState(false);
   const [hoveredCoachTile, setHoveredCoachTile] = useState<StandardTileId | null>(null);
   const [botSpeedMs, setBotSpeedMs] = useState<number>(360);
@@ -96,6 +97,26 @@ export const TableView: React.FC<TableViewProps> = ({
   const human = gameState.players[0];
   const isHumanTurn = gameState.phase === 'await_discard' && gameState.activeSeat === 0;
   const canSelfHu = isHumanTurn && canSeatSelfDrawHu(gameState, 0);
+
+  // Auto-discard newly drawn tile after declaring 聽牌 (報聽), pausing immediately on self-draw Hu!
+  useEffect(() => {
+    if (!autoDiscardOnTing) return;
+    if (!isHumanTurn || !human.declaredTing || canSelfHu) return;
+    const drawn = gameState.lastDrawnTile;
+    if (!drawn || !human.concealed.includes(drawn)) return;
+
+    const timer = window.setTimeout(() => {
+      setGameState((prev) => {
+        if (prev.phase !== 'await_discard' || prev.activeSeat !== 0) return prev;
+        if (!prev.players[0].declaredTing || canSeatSelfDrawHu(prev, 0)) return prev;
+        const tileToCut = prev.lastDrawnTile;
+        if (!tileToCut || !prev.players[0].concealed.includes(tileToCut)) return prev;
+        return executeDiscard(prev, 0, tileToCut, false);
+      });
+    }, Math.max(220, botSpeedMs));
+
+    return () => window.clearTimeout(timer);
+  }, [autoDiscardOnTing, isHumanTurn, human.declaredTing, human.concealed, canSelfHu, gameState.lastDrawnTile, botSpeedMs, setGameState]);
   const selfKongs = useMemo(
     () => (isHumanTurn ? getSelfKongOptions(gameState, 0) : []),
     [gameState, isHumanTurn],
@@ -331,6 +352,20 @@ export const TableView: React.FC<TableViewProps> = ({
 
             <button
               type="button"
+              onClick={() => setAutoDiscardOnTing((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                autoDiscardOnTing
+                  ? 'bg-amber-400/15 border-amber-400/45 text-amber-200'
+                  : 'bg-black/30 border-white/15 text-emerald-200/60 hover:text-white'
+              }`}
+              title="宣告聽牌（報聽）後自動打出非胡張摸牌，自摸或他家出沖會自動暫停"
+            >
+              <BellRing className="w-3.5 h-3.5" />
+              {autoDiscardOnTing ? '報聽自動切：開' : '報聽自動切：關'}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setBotSpeedMs((s) => (s === 360 ? 100 : 360))}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-black/30 border border-white/15 text-emerald-200/80 hover:text-white cursor-pointer"
               title="切換電腦出牌速度"
@@ -492,7 +527,11 @@ export const TableView: React.FC<TableViewProps> = ({
                   {tingMode
                     ? '🔔 請點擊高亮牌張以宣告聽牌！'
                     : human.declaredTing
-                      ? '已報聽：請切出剛摸入的牌'
+                      ? canSelfHu
+                        ? '🏆 自摸可食糊！請點擊「自摸食糊」'
+                        : autoDiscardOnTing
+                          ? '已報聽：自動摸切中（自摸/食糊將自動暫停）'
+                          : '已報聽：請切出剛摸入的牌'
                       : '請點擊一張手牌切出'}
                 </span>
               </div>
