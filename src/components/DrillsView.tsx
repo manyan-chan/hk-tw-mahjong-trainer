@@ -51,19 +51,28 @@ function loadStats(): DrillStats {
 }
 
 export const DrillsView: React.FC<DrillsViewProps> = ({ config }) => {
+  const [sourceMode, setSourceMode] = useState<'random' | 'curated'>('random');
   const [filter, setFilter] = useState<'all' | DrillCategory>('all');
-  const [customDrill, setCustomDrill] = useState<DrillScenario | null>(null);
+  const [randomSeed, setRandomSeed] = useState<number>(() => Date.now() + Math.floor(Math.random() * 100000));
   const [activeIndex, setActiveIndex] = useState(0);
   const [chosenAnswer, setChosenAnswer] = useState<string | null>(null);
   const [stats, setStats] = useState<DrillStats>(loadStats);
 
   const curated = useMemo(() => getCuratedDrills(config), [config]);
-  const filteredDrills = useMemo(
+  const filteredCurated = useMemo(
     () => (filter === 'all' ? curated : curated.filter((d) => d.category === filter)),
     [curated, filter],
   );
 
-  const activeDrill: DrillScenario = customDrill ?? filteredDrills[activeIndex % filteredDrills.length]!;
+  const randomDrill = useMemo(
+    () => (sourceMode === 'random' ? generateRandomDrill(filter, config, randomSeed) : null),
+    [sourceMode, filter, config, randomSeed],
+  );
+
+  const activeDrill: DrillScenario =
+    sourceMode === 'random' && randomDrill
+      ? randomDrill
+      : filteredCurated[activeIndex % filteredCurated.length]!;
 
   useEffect(() => {
     setChosenAnswer(null);
@@ -107,15 +116,12 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ config }) => {
   };
 
   const handleNextDrill = () => {
-    setCustomDrill(null);
-    setActiveIndex((i) => (i + 1) % filteredDrills.length);
     setChosenAnswer(null);
-  };
-
-  const handleGenerateRandom = (cat: 'efficiency' | 'defense') => {
-    const gen = generateRandomDrill(cat, config, Date.now());
-    setCustomDrill(gen);
-    setChosenAnswer(null);
+    if (sourceMode === 'random') {
+      setRandomSeed(Date.now() + Math.floor(Math.random() * 1000000));
+    } else {
+      setActiveIndex((i) => (i + 1) % filteredCurated.length);
+    }
   };
 
   // Compute feedback summary once answered
@@ -159,12 +165,50 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ config }) => {
       {/* Top Track Selector & Stats */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/25 bg-[#0a1e19]/90 p-3.5">
         <div className="flex flex-wrap items-center gap-2">
+          {/* Source Mode Switch: Infinite Random (default) vs Curated Classic Lessons */}
+          <div className="inline-flex rounded-xl bg-black/40 p-0.5 border border-white/10">
+            <button
+              type="button"
+              onClick={() => {
+                setSourceMode('random');
+                setRandomSeed(Date.now() + Math.floor(Math.random() * 1000000));
+                setChosenAnswer(null);
+              }}
+              className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                sourceMode === 'random'
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'text-emerald-200/75 hover:text-white'
+              }`}
+            >
+              <Shuffle className="w-3.5 h-3.5" />
+              無限隨機出題
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSourceMode('curated');
+                setActiveIndex(0);
+                setChosenAnswer(null);
+              }}
+              className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                sourceMode === 'curated'
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'text-emerald-200/75 hover:text-white'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5" />
+              精選教學題 ({curated.length})
+            </button>
+          </div>
+
+          <div className="h-5 w-px bg-white/10 mx-0.5 hidden sm:block" />
+
           {(
             [
-              ['all', '全部題庫'],
+              ['all', '全題型'],
               ['efficiency', '切牌牌效何切'],
               ['defense', '攻守棄和實戰'],
-              ['call_ting', '鳴牌與報聽'],
+              ['call_ting', '鳴牌決策'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -172,11 +216,13 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ config }) => {
               type="button"
               onClick={() => {
                 setFilter(key);
-                setCustomDrill(null);
                 setActiveIndex(0);
+                if (sourceMode === 'random') {
+                  setRandomSeed(Date.now() + Math.floor(Math.random() * 1000000));
+                }
               }}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                filter === key && !customDrill
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                filter === key
                   ? 'bg-emerald-500 text-slate-950 border-emerald-300'
                   : 'bg-black/30 text-emerald-200/80 border-white/10 hover:border-emerald-400/40'
               }`}
@@ -184,25 +230,6 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ config }) => {
               {label}
             </button>
           ))}
-
-          <div className="h-5 w-px bg-white/10 mx-1 hidden sm:block" />
-
-          <button
-            type="button"
-            onClick={() => handleGenerateRandom('efficiency')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-400/15 border border-amber-400/40 text-amber-300 hover:bg-amber-400/25 cursor-pointer"
-          >
-            <Shuffle className="w-3.5 h-3.5" />
-            隨機牌效題
-          </button>
-          <button
-            type="button"
-            onClick={() => handleGenerateRandom('defense')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-500/15 border border-rose-400/40 text-rose-300 hover:bg-rose-500/25 cursor-pointer"
-          >
-            <Shield className="w-3.5 h-3.5" />
-            隨機攻守題
-          </button>
         </div>
 
         {/* Persistent Drill Stats */}

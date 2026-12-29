@@ -482,43 +482,128 @@ export function getCuratedDrills(config: RulesConfig = DEFAULT_RULES_CONFIG): Dr
   return drills;
 }
 
-/** Procedurally generates a fresh, realistic 16-tile HK-TW discard drill so the user has infinite practice! */
+/** Builds a realistic mid-game 16- or 17-tile hand (typically 1-2 shanten) from a shuffled deck. */
+function buildRealisticHand(rng: () => number, targetLen: 16 | 17, biasFlush = false): {
+  hand: StandardTileId[];
+  remainingDeck: StandardTileId[];
+} {
+  const deck = buildFullDeck(rng)
+    .filter((t) => !isBonusTile(t.id))
+    .map((t) => t.id as StandardTileId);
+  const pool = [...deck];
+  const hand: StandardTileId[] = [];
+
+  const takeTile = (id: StandardTileId): boolean => {
+    const idx = pool.indexOf(id);
+    if (idx < 0) return false;
+    pool.splice(idx, 1);
+    hand.push(id);
+    return true;
+  };
+
+  const suits = ['wan', 'tong', 'suo'] as const;
+  const mainSuit = suits[Math.floor(rng() * 3)]!;
+  const pickSuit = () => (biasFlush && rng() < 0.72 ? mainSuit : suits[Math.floor(rng() * 3)]!);
+
+  // 1. Add 2 or 3 complete melds (sequences or triplets)
+  const meldCount = rng() < 0.55 ? 3 : 2;
+  for (let m = 0; m < meldCount; m++) {
+    const suit = pickSuit();
+    if (rng() < 0.76) {
+      const r = 1 + Math.floor(rng() * 7);
+      const a = `${suit}-${r}` as StandardTileId;
+      const b = `${suit}-${r + 1}` as StandardTileId;
+      const c = `${suit}-${r + 2}` as StandardTileId;
+      if (pool.includes(a) && pool.includes(b) && pool.includes(c)) {
+        takeTile(a); takeTile(b); takeTile(c);
+      }
+    } else {
+      const r = 1 + Math.floor(rng() * 9);
+      const t = `${suit}-${r}` as StandardTileId;
+      if (pool.filter((x) => x === t).length >= 3) {
+        takeTile(t); takeTile(t); takeTile(t);
+      }
+    }
+  }
+
+  // 2. Add 1 or 2 pairs/taatsu for rich tactical branching
+  for (let p = 0; p < 2 && hand.length + 2 <= targetLen - 2; p++) {
+    const suit = pickSuit();
+    if (rng() < 0.45) {
+      const r = 1 + Math.floor(rng() * 9);
+      const t = `${suit}-${r}` as StandardTileId;
+      if (pool.filter((x) => x === t).length >= 2) {
+        takeTile(t); takeTile(t);
+      }
+    } else {
+      const r = 2 + Math.floor(rng() * 6);
+      const a = `${suit}-${r}` as StandardTileId;
+      const b = `${suit}-${r + (rng() < 0.75 ? 1 : 2)}` as StandardTileId;
+      if (pool.includes(a) && pool.includes(b)) {
+        takeTile(a); takeTile(b);
+      }
+    }
+  }
+
+  // 3. Fill remaining slots from shuffled pool
+  while (hand.length < targetLen && pool.length > 0) {
+    hand.push(pool.shift()!);
+  }
+
+  return { hand: sortTileIds(hand), remainingDeck: pool };
+}
+
+/** Procedurally generates a fresh, realistic HK-TW drill across ANY category (efficiency, defense, call_ting, or all). */
 export function generateRandomDrill(
-  category: 'efficiency' | 'defense',
+  category: 'all' | DrillCategory,
   config: RulesConfig = DEFAULT_RULES_CONFIG,
-  seed: number = Date.now(),
-): DiscardDrillScenario {
+  seed: number = Date.now() + Math.floor(Math.random() * 100000),
+): DrillScenario {
   const rng = createRng(seed);
-  const deck = buildFullDeck(rng);
-  const standardDeck = deck.filter((t) => !isBonusTile(t.id)).map((t) => t.id as StandardTileId);
+  const chosenCat: DrillCategory =
+    category === 'all'
+      ? (['efficiency', 'defense', 'call_ting'] as const)[Math.floor(rng() * 3)]!
+      : category;
 
-  // Deal 17 tiles (bias toward playable 1-3 shanten shapes by taking a mix of adjacent tiles + random)
-  const hand17 = sortTileIds(standardDeck.slice(0, 17));
-  const riverPool = standardDeck.slice(17, 53);
+  if (chosenCat === 'call_ting') {
+    return generateRandomCallDrill(config, seed);
+  }
 
-  const isDefense = category === 'defense';
+  const isDefense = chosenCat === 'defense';
+  const { hand: hand17, remainingDeck } = buildRealisticHand(rng, 17, rng() < 0.25);
+
+  // For defense drills, inject 1-2 tiles from hero's hand into the threatening opponent's river as real genbutsu choices
+  const genbutsuCandidates = [hand17[0]!, hand17[hand17.length - 1]!];
+  const opp1Discards = isDefense
+    ? [...remainingDeck.slice(0, 7), genbutsuCandidates[0]!, remainingDeck[8]!, genbutsuCandidates[1]!]
+    : remainingDeck.slice(0, 9);
+
+  const opp1Streak = isDefense ? Math.floor(rng() * 3) : 0;
+  const laAmount = isDefense ? 20 + Math.floor(rng() * 30) : 0;
+  const laStreak = isDefense ? (rng() < 0.45 ? 2 : 1) : 0;
+
   const opps: OpponentPublicView[] = [
     {
       seat: 1,
       name: isDefense ? '下家 · 報聽警戒' : '下家',
       melds: [],
-      discards: riverPool.slice(0, 10),
+      discards: opp1Discards,
       declaredTing: isDefense,
-      tingDiscardIndex: isDefense ? 8 : -1,
-      flowerCount: 1,
+      tingDiscardIndex: isDefense ? 7 : -1,
+      flowerCount: 1 + Math.floor(rng() * 2),
       isDealer: isDefense,
-      dealerStreak: isDefense ? 1 : 0,
+      dealerStreak: opp1Streak,
     },
     {
       seat: 2,
-      name: '對家',
+      name: isDefense && rng() < 0.5 ? '對家 · 碰牌施壓' : '對家',
       melds: isDefense
         ? [{ kind: 'pung', tiles: ['red', 'red', 'red'], open: true, claimedTile: 'red' }]
         : [],
-      discards: riverPool.slice(10, 20),
+      discards: remainingDeck.slice(10, 19),
       declaredTing: false,
       tingDiscardIndex: -1,
-      flowerCount: 1,
+      flowerCount: Math.floor(rng() * 2),
       isDealer: false,
       dealerStreak: 0,
     },
@@ -526,25 +611,28 @@ export function generateRandomDrill(
       seat: 3,
       name: '上家',
       melds: [],
-      discards: riverPool.slice(20, 28),
+      discards: remainingDeck.slice(20, 28),
       declaredTing: false,
       tingDiscardIndex: -1,
-      flowerCount: 0,
-      isDealer: false,
+      flowerCount: Math.floor(rng() * 2),
+      isDealer: !isDefense && rng() < 0.3,
       dealerStreak: 0,
     },
   ];
 
-  const laDebts: LaDebt[] = isDefense ? [{ debtor: 0, creditor: 1, amount: 28, streakCount: 1 }] : [];
-  const seatWind = (Math.floor(rng() * 4)) as 0 | 1 | 2 | 3;
+  const laDebts: LaDebt[] = isDefense && laAmount > 0 ? [{ debtor: 0, creditor: 1, amount: laAmount, streakCount: laStreak }] : [];
+  const seatWind = Math.floor(rng() * 4) as 0 | 1 | 2 | 3;
   const roundWind: WindId = rng() > 0.5 ? 'east' : 'south';
-  const flowers: BonusTileId[] = rng() > 0.5 ? ['spring'] : [];
+  const flowerPool: BonusTileId[] = ['spring', 'summer', 'autumn', 'winter', 'plum', 'orchid', 'chrysanthemum', 'bamboo'];
+  const flowerCount = rng() < 0.4 ? 0 : 1 + Math.floor(rng() * 2);
+  const flowers = flowerPool.slice(0, flowerCount);
+  const wallRemaining = isDefense ? 18 + Math.floor(rng() * 16) : 36 + Math.floor(rng() * 26);
 
   const ctx: CoachContext = {
     heroSeat: 0,
     seatWind,
     roundWind,
-    isDealer: seatWind === 0,
+    isDealer: !isDefense && seatWind === 0,
     dealerStreak: 0,
     concealed: hand17,
     declaredMelds: [],
@@ -552,9 +640,9 @@ export function generateRandomDrill(
     declaredTing: false,
     opponents: opps,
     laDebts,
-    wallRemaining: isDefense ? 26 : 54,
-    totalTableDiscards: isDefense ? 36 : 18,
-    allTableDiscardsAfterTing: isDefense ? riverPool.slice(8, 10) : [],
+    wallRemaining,
+    totalTableDiscards: isDefense ? 34 : 18,
+    allTableDiscardsAfterTing: isDefense ? opp1Discards.slice(7) : [],
     visibleCounts: makeVisibleCounts(hand17, [], opps),
     config,
     botStyle: 'balanced',
@@ -562,16 +650,118 @@ export function generateRandomDrill(
 
   const solution = analyzeDiscardOptions(ctx);
   return {
-    id: `gen-${category}-${seed}`,
+    id: `gen-${chosenCat}-${seed}`,
     kind: 'discard',
-    category,
-    title: isDefense ? '隨機實戰攻守題 · 報聽與拉數考驗' : '隨機實戰牌效題 · 16張何切',
+    category: chosenCat,
+    title: isDefense
+      ? `隨機實戰攻守題 · 報聽${laAmount > 0 ? `＋被拉${laStreak}口(${laAmount}分)` : ''}`
+      : `隨機實戰牌效題 · ${solution.bestDiscard.shanten === 0 ? '即聽取捨' : `${solution.bestDiscard.shanten}向聽何切`}`,
     difficulty: isDefense ? '大師' : '高手',
     situationZh: isDefense
-      ? `中後巡殘局（餘 ${ctx.wallRemaining} 張），下家連莊報聽且你身負 28 分拉數！請綜合比較自身向聽、番數潛力與各張放銃危險度，做出最佳攻守決斷。`
-      : `中巡標準手牌（餘 ${ctx.wallRemaining} 張），請結合進張數（Ukeire）、次進張改良與港式台牌番種期望值，選出淨 EV 最高的切牌。`,
+      ? `中後巡殘局（餘 ${wallRemaining} 張），下家${opp1Streak > 0 ? `連${opp1Streak}莊` : ''}已宣告報聽${laAmount > 0 ? `且你正被拉 ${laStreak} 口（${laAmount} 分）` : ''}！請衡量自身進攻速度與各張放銃危險度，決定對攻還是切現物棄和。`
+      : `中巡實戰手牌（餘 ${wallRemaining} 張，${flowers.length === 0 ? '無花牌' : `持 ${flowers.length} 張花牌`}），請結合向聽數、有效進張（Ukeire）、牌形連張與港式台牌番數期望值，選出最佳切牌。`,
     keyLessonZh: `AI 建議切 ${TILE_SHORT_ZH[solution.bestDiscard.tile]}（${solution.stanceLabelZh}）：${solution.bestDiscard.reasonZh}。`,
     context: ctx,
+    solution,
+  };
+}
+
+/** Procedurally generates a fresh Call (上 / 碰 / 過水) decision drill! */
+function generateRandomCallDrill(config: RulesConfig, seed: number): CallDrillScenario {
+  const rng = createRng(seed);
+  const { hand: hand16, remainingDeck } = buildRealisticHand(rng, 16, rng() < 0.35);
+
+  // Find a candidate incoming tile from remainingDeck that genuinely allows Pung or Chow
+  const counts = countsFromIds(hand16);
+  const options: CallOption[] = [];
+  let incoming: StandardTileId = remainingDeck[0]!;
+  let fromOpponentName = '上家打出';
+
+  // Prefer finding a tile that creates either a pung (pair in hand) or chow (adjacent suited tiles in hand)
+  const possibleCalls: { tile: StandardTileId; opts: CallOption[]; from: string }[] = [];
+  const seen = new Set<StandardTileId>();
+
+  for (const t of remainingDeck.slice(0, 30)) {
+    if (seen.has(t)) continue;
+    seen.add(t);
+    const tIdx = tileToIndex(t);
+    const localOpts: CallOption[] = [];
+
+    if (counts[tIdx]! >= 2) {
+      localOpts.push({ kind: 'pung', labelZh: `碰 ${TILE_SHORT_ZH[t]}`, tile: t });
+    }
+    if (tIdx < 27) {
+      const suit = (['wan', 'tong', 'suo'] as const)[Math.floor(tIdx / 9)]!;
+      const r = (tIdx % 9) + 1;
+      const mk = (rank: number) => `${suit}-${rank}` as StandardTileId;
+      if (r >= 3 && counts[tIdx - 2]! > 0 && counts[tIdx - 1]! > 0) {
+        const c: [StandardTileId, StandardTileId, StandardTileId] = [mk(r - 2), mk(r - 1), t];
+        localOpts.push({ kind: 'chow', labelZh: `上 ${c.map((x) => TILE_SHORT_ZH[x]).join('')}`, tile: t, chowTiles: c });
+      }
+      if (r >= 2 && r <= 8 && counts[tIdx - 1]! > 0 && counts[tIdx + 1]! > 0) {
+        const c: [StandardTileId, StandardTileId, StandardTileId] = [mk(r - 1), t, mk(r + 1)];
+        localOpts.push({ kind: 'chow', labelZh: `上 ${c.map((x) => TILE_SHORT_ZH[x]).join('')}`, tile: t, chowTiles: c });
+      }
+      if (r <= 7 && counts[tIdx + 1]! > 0 && counts[tIdx + 2]! > 0) {
+        const c: [StandardTileId, StandardTileId, StandardTileId] = [t, mk(r + 1), mk(r + 2)];
+        localOpts.push({ kind: 'chow', labelZh: `上 ${c.map((x) => TILE_SHORT_ZH[x]).join('')}`, tile: t, chowTiles: c });
+      }
+    }
+
+    if (localOpts.length > 0) {
+      const onlyPung = localOpts.every((o) => o.kind === 'pung');
+      possibleCalls.push({ tile: t, opts: localOpts, from: onlyPung ? '對家打出' : '上家打出' });
+    }
+  }
+
+  if (possibleCalls.length > 0) {
+    const pick = possibleCalls[Math.floor(rng() * possibleCalls.length)]!;
+    incoming = pick.tile;
+    fromOpponentName = pick.from;
+    options.push({ kind: 'pass', labelZh: '過水（保持門前清）', tile: incoming }, ...pick.opts);
+  } else {
+    // Guaranteed fallback: pair up first tile
+    incoming = hand16[0]!;
+    options.push(
+      { kind: 'pass', labelZh: '過水（保持門前清）', tile: incoming },
+      { kind: 'pung', labelZh: `碰 ${TILE_SHORT_ZH[incoming]}`, tile: incoming },
+    );
+  }
+
+  const opps = emptyOpponents();
+  const wallRemaining = 26 + Math.floor(rng() * 34);
+  const ctx: CoachContext = {
+    heroSeat: 0,
+    seatWind: Math.floor(rng() * 4) as 0 | 1 | 2 | 3,
+    roundWind: rng() > 0.5 ? 'east' : 'south',
+    isDealer: rng() < 0.25,
+    dealerStreak: 0,
+    concealed: hand16,
+    declaredMelds: [],
+    revealedFlowers: rng() < 0.5 ? [] : ['spring'],
+    declaredTing: false,
+    opponents: opps,
+    laDebts: [],
+    wallRemaining,
+    totalTableDiscards: 68 - wallRemaining,
+    visibleCounts: makeVisibleCounts(hand16, [], opps, [incoming]),
+    config,
+    botStyle: 'balanced',
+  };
+
+  const solution = analyzeCallOptions(ctx, options);
+  return {
+    id: `gen-call-${seed}`,
+    kind: 'call',
+    category: 'call_ting',
+    title: `隨機實戰鳴牌題 · ${TILE_SHORT_ZH[incoming]} 鳴牌或過水？`,
+    difficulty: '高手',
+    situationZh: `目前門前清狀態（餘 ${wallRemaining} 張），${fromOpponentName}【${TILE_SHORT_ZH[incoming]}】。請衡量「破門清失去門清自摸 8 番」與「加速聽牌／提昇打點」的期望值取捨！`,
+    keyLessonZh: solution.summaryZh,
+    incomingTile: incoming,
+    fromOpponentName,
+    context: ctx,
+    options,
     solution,
   };
 }
