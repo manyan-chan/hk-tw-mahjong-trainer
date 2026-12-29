@@ -19,11 +19,13 @@ export type TileSize = 'xs' | 'sm' | 'md' | 'lg';
 interface MahjongTileProps {
   tile: TileId;
   size?: TileSize;
+  variant?: 'upright' | 'flat';
   selected?: boolean;
   highlighted?: 'best' | 'safe' | 'danger' | 'drawn' | 'wait' | 'none';
   disabled?: boolean;
   faceDown?: boolean;
   sideways?: boolean; // e.g. Ting discard marker
+  latestDiscard?: boolean; // glowing Majsoul pointer above last discarded tile
   badgeText?: string;
   badgeTone?: 'emerald' | 'amber' | 'rose' | 'sky';
   onClick?: () => void;
@@ -31,10 +33,10 @@ interface MahjongTileProps {
 }
 
 const SIZE_CLASSES: Record<TileSize, string> = {
-  xs: 'w-7 h-10 rounded-[4px]',
-  sm: 'w-9 h-[50px] rounded-[5px]',
+  xs: 'w-[27px] h-[38px] rounded-[4px]',
+  sm: 'w-[35px] h-[48px] rounded-[5px]',
   md: 'w-[44px] h-[62px] rounded-[6px]',
-  lg: 'w-[52px] h-[72px] rounded-[7px]',
+  lg: 'w-[52px] h-[74px] rounded-[7px]',
 };
 
 const TONG_COORDS: Record<number, [number, number, string][]> = {
@@ -265,11 +267,13 @@ function TileFaceSvg({ tile }: { tile: TileId }) {
 export const MahjongTile: React.FC<MahjongTileProps> = ({
   tile,
   size = 'md',
+  variant = 'upright',
   selected = false,
   highlighted = 'none',
   disabled = false,
   faceDown = false,
   sideways = false,
+  latestDiscard = false,
   badgeText,
   badgeTone = 'emerald',
   onClick,
@@ -277,37 +281,42 @@ export const MahjongTile: React.FC<MahjongTileProps> = ({
 }) => {
   const ringClass =
     selected
-      ? 'ring-2 ring-amber-400 -translate-y-2.5 shadow-[0_10px_22px_rgba(251,191,36,0.35)]'
+      ? 'ring-2 ring-amber-400 -translate-y-3 shadow-[0_12px_24px_rgba(251,191,36,0.45)]'
       : highlighted === 'best'
-        ? 'ring-2 ring-emerald-400 shadow-[0_0_14px_rgba(52,211,153,0.45)]'
+        ? 'ring-2 ring-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.5)]'
         : highlighted === 'safe'
-          ? 'ring-2 ring-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.4)]'
+          ? 'ring-2 ring-sky-400 shadow-[0_0_14px_rgba(56,189,248,0.45)]'
           : highlighted === 'danger'
-            ? 'ring-2 ring-rose-500/90 shadow-[0_0_12px_rgba(244,63,94,0.4)]'
+            ? 'ring-2 ring-rose-500/90 shadow-[0_0_14px_rgba(244,63,94,0.45)]'
             : highlighted === 'drawn'
-              ? 'ring-2 ring-amber-300/80'
+              ? 'ring-2 ring-amber-300/90 shadow-[0_0_14px_rgba(252,211,77,0.4)]'
               : highlighted === 'wait'
-                ? 'ring-2 ring-amber-400/90'
-                : 'ring-1 ring-stone-400/60';
+                ? 'ring-2 ring-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.45)]'
+                : 'ring-1 ring-amber-950/35';
 
   const badgeColors: Record<string, string> = {
-    emerald: 'bg-emerald-500 text-slate-950',
-    amber: 'bg-amber-400 text-slate-950',
-    rose: 'bg-rose-500 text-white',
-    sky: 'bg-sky-400 text-slate-950',
+    emerald: 'bg-emerald-400 text-slate-950 border border-emerald-200/70',
+    amber: 'bg-amber-400 text-slate-950 border border-amber-200/80',
+    rose: 'bg-rose-500 text-white border border-rose-300/70',
+    sky: 'bg-sky-400 text-slate-950 border border-sky-200/70',
   };
 
   if (faceDown) {
     return (
       <div
-        className={`${SIZE_CLASSES[size]} relative select-none bg-gradient-to-b from-emerald-700 to-emerald-900 border border-emerald-400/40 shadow-md inline-flex items-center justify-center`}
+        className={`${SIZE_CLASSES[size]} relative select-none inline-flex items-center justify-center`}
+        style={{
+          background: 'linear-gradient(155deg, #1b8f6e 0%, #0d634b 65%, #074434 100%)',
+          boxShadow: 'inset 0 1px 0 rgba(167,243,208,0.45), inset 0 -3px 0 #052e23, 0 3px 6px rgba(0,0,0,0.55)',
+        }}
       >
-        <div className="w-[70%] h-[76%] rounded-sm border border-emerald-300/25 bg-emerald-800/50" />
+        <div className="w-[70%] h-[74%] rounded-[3px] border border-emerald-200/30 bg-emerald-900/35" />
       </div>
     );
   }
 
   const interactive = Boolean(onClick && !disabled);
+  const isUpright = variant === 'upright';
 
   return (
     <button
@@ -320,22 +329,35 @@ export const MahjongTile: React.FC<MahjongTileProps> = ({
         sideways ? 'rotate-90 mx-1.5' : ''
       } ${
         interactive
-          ? 'cursor-pointer hover:-translate-y-2 hover:shadow-xl active:translate-y-0'
+          ? 'cursor-pointer hover:-translate-y-2.5 hover:shadow-[0_12px_20px_rgba(0,0,0,0.65)] active:translate-y-0'
           : 'cursor-default'
-      } ${disabled ? 'opacity-55' : ''}`}
+      } ${disabled ? 'opacity-60' : ''}`}
       style={{
-        background: 'linear-gradient(165deg, #fffdf7 0%, #f6efe0 75%, #e6dac1 100%)',
+        background: isUpright
+          ? 'linear-gradient(175deg, #ffffff 0%, #faf3e4 72%, #e8dbc0 100%)'
+          : 'linear-gradient(165deg, #fffdf8 0%, #f3ead6 80%, #e1d3b6 100%)',
         boxShadow: selected
           ? undefined
-          : 'inset 0 1px 0 rgba(255,255,255,0.9), inset 0 -3px 0 #c6b695, 0 3px 6px rgba(0,0,0,0.45)',
+          : isUpright
+            ? 'inset 0 3px 0 #168366, inset 0 4px 0 rgba(255,255,255,0.9), inset 0 -3px 0 #c6b593, 0 4px 8px rgba(0,0,0,0.55)'
+            : 'inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -2.5px 0 #116952, 0 2px 5px rgba(0,0,0,0.5)',
       }}
     >
-      <div className="w-full h-full p-[2px] pb-[4px]">
+      <div className={`w-full h-full ${isUpright ? 'pt-[4px] px-[2px] pb-[4px]' : 'p-[2px] pb-[3px]'}`}>
         <TileFaceSvg tile={tile} />
       </div>
+
+      {latestDiscard && (
+        <span className="pointer-events-none absolute -top-3.5 left-1/2 animate-pointer z-20">
+          <svg width="12" height="10" viewBox="0 0 12 10">
+            <polygon points="6,10 0,0 12,0" fill="#fbbf24" stroke="#78350f" strokeWidth="1" />
+          </svg>
+        </span>
+      )}
+
       {badgeText && (
         <span
-          className={`absolute -top-2.5 left-1/2 -translate-x-1/2 px-1 py-0.2 rounded text-[9px] font-bold leading-tight whitespace-nowrap shadow font-mono-num ${badgeColors[badgeTone]}`}
+          className={`absolute -top-3 left-1/2 -translate-x-1/2 px-1.5 py-[1px] rounded text-[9px] font-extrabold leading-tight whitespace-nowrap shadow-md font-mono-num z-10 ${badgeColors[badgeTone]}`}
         >
           {badgeText}
         </span>

@@ -1,10 +1,19 @@
 /**
- * Interactive 4-Player HK-Style Taiwanese 16-Tile Mahjong Table with Live AI Coach.
+ * Mahjong Soul (雀魂) Inspired 4-Sided Square Online Mahjong Table with Live AI Strategy Coach.
+ * Features:
+ * - Lacquered wood rim + deep velvet jade felt + Center Compass Hub with 4 active turn glow bars
+ * - 4 directional 6-per-row discard rivers with bouncing gold latest-discard pointer
+ * - Face-down opponent tile racks, side open melds & flowers, Majsoul character badges & La tags
+ * - Dramatic animated calligraphic callout overlays (碰 / 上 / 槓 / 聽牌 / 一台花)
+ * - Floating Majsoul-style action buttons directly above the 3D upright hero rack
+ * - Full-screen-within-table 和了 / 流局 settlement overlay + expandable widescreen table when Coach is hidden
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BellRing,
+  ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
   FastForward,
@@ -56,6 +65,20 @@ interface TableViewProps {
   onHandFinished: (state: GameState) => void;
 }
 
+const AVATAR_META: Record<SeatIndex, { glyph: string; gradient: string; shortName: string }> = {
+  0: { glyph: '龍', gradient: 'from-amber-400 to-orange-600', shortName: '自家' },
+  1: { glyph: '強', gradient: 'from-sky-400 to-blue-600', shortName: '阿強' },
+  2: { glyph: '玲', gradient: 'from-rose-400 to-pink-600', shortName: '阿玲' },
+  3: { glyph: '明', gradient: 'from-emerald-400 to-teal-700', shortName: '阿明' },
+};
+
+interface CalloutBanner {
+  id: number;
+  label: string;
+  actor: string;
+  tone: 'gold' | 'emerald' | 'rose' | 'cyan';
+}
+
 export const TableView: React.FC<TableViewProps> = ({
   config,
   gameState,
@@ -69,11 +92,19 @@ export const TableView: React.FC<TableViewProps> = ({
   const [hoveredCoachTile, setHoveredCoachTile] = useState<StandardTileId | null>(null);
   const [botSpeedMs, setBotSpeedMs] = useState<number>(360);
   const [notifiedHandNumber, setNotifiedHandNumber] = useState<number>(0);
+  const [callout, setCallout] = useState<CalloutBanner | null>(null);
+  const [showLogDrawer, setShowLogDrawer] = useState(false);
+  const [peekTableOnOver, setPeekTableOnOver] = useState(false);
 
   // Sync updated rules config into active gameState
   useEffect(() => {
     setGameState((prev) => ({ ...prev, config }));
   }, [config, setGameState]);
+
+  // Reset peek modal flag on new hand
+  useEffect(() => {
+    if (gameState.phase !== 'hand_over') setPeekTableOnOver(false);
+  }, [gameState.phase, gameState.handNumber]);
 
   // Notify parent when hand ends so replay history is archived
   useEffect(() => {
@@ -82,6 +113,29 @@ export const TableView: React.FC<TableViewProps> = ({
       onHandFinished(gameState);
     }
   }, [gameState, notifiedHandNumber, onHandFinished]);
+
+  // Trigger brief Majsoul calligraphic callout overlay on dramatic actions
+  useEffect(() => {
+    const last = gameState.logs[gameState.logs.length - 1];
+    if (!last) return;
+    let label = '';
+    let tone: CalloutBanner['tone'] = 'gold';
+    if (last.text.includes('宣告【天/地聽')) { label = '天地聽！'; tone = 'rose'; }
+    else if (last.text.includes('宣告【聽牌')) { label = '聽牌！'; tone = 'rose'; }
+    else if (last.text.includes('開暗槓')) { label = '暗槓！'; tone = 'gold'; }
+    else if (last.text.includes('明槓【') || last.text.includes('加槓【')) { label = '槓！'; tone = 'gold'; }
+    else if (last.text.includes(' 碰【')) { label = '碰！'; tone = 'emerald'; }
+    else if (last.text.includes(' 上【')) { label = '上！'; tone = 'cyan'; }
+    else if (last.text.includes('一台花')) { label = '一台花！'; tone = 'gold'; }
+    else if (last.text.includes('八仙過海')) { label = '八仙過海！'; tone = 'gold'; }
+    else if (last.text.includes('七搶一')) { label = '七搶一！'; tone = 'gold'; }
+
+    if (!label) return;
+    const actor = last.text.split(' ')[0]?.replace(/^💰|^🔔|^🌸/u, '').trim() || '';
+    setCallout({ id: last.id, label, actor, tone });
+    const t = window.setTimeout(() => setCallout((cur) => (cur?.id === last.id ? null : cur)), 1300);
+    return () => window.clearTimeout(t);
+  }, [gameState.logs]);
 
   // Auto-step AI bots when it is a bot's turn
   useEffect(() => {
@@ -117,6 +171,7 @@ export const TableView: React.FC<TableViewProps> = ({
 
     return () => window.clearTimeout(timer);
   }, [autoDiscardOnTing, isHumanTurn, human.declaredTing, human.concealed, canSelfHu, gameState.lastDrawnTile, botSpeedMs, setGameState]);
+
   const selfKongs = useMemo(
     () => (isHumanTurn ? getSelfKongOptions(gameState, 0) : []),
     [gameState, isHumanTurn],
@@ -126,7 +181,7 @@ export const TableView: React.FC<TableViewProps> = ({
     [gameState, isHumanTurn],
   );
 
-  // Live AI Coach EV report (computed on demand when it's human's turn or claim)
+  // Live AI Coach EV report
   const discardReport = useMemo(() => {
     if (!coachEnabled || !isHumanTurn) return null;
     return analyzeDiscardOptions(buildCoachContext(gameState, 0, 'balanced'));
@@ -166,9 +221,7 @@ export const TableView: React.FC<TableViewProps> = ({
 
   const handleDiscardClick = (tile: StandardTileId) => {
     if (!isHumanTurn) return;
-    // Enforce 食換
     if (tile === human.lastClaimForbiddenDiscard) return;
-    // If already Ting, can only discard the newly drawn tile!
     if (human.declaredTing && gameState.lastDrawnTile && tile !== gameState.lastDrawnTile) return;
     if (tingMode && !tingCandidates.includes(tile)) return;
 
@@ -181,6 +234,7 @@ export const TableView: React.FC<TableViewProps> = ({
 
   const handleNextHand = (cutLa = false) => {
     setTingMode(false);
+    setPeekTableOnOver(false);
     setGameState((prev) =>
       createNewHand({
         prevState: prev,
@@ -192,111 +246,9 @@ export const TableView: React.FC<TableViewProps> = ({
 
   const handleResetMatch = () => {
     setTingMode(false);
+    setPeekTableOnOver(false);
     setNotifiedHandNumber(0);
     setGameState(createNewHand({ config }));
-  };
-
-  const renderOpponentCard = (p: PlayerState, positionLabel: string) => {
-    const isActive = gameState.activeSeat === p.seat && gameState.phase !== 'hand_over';
-    const isDealer = gameState.dealerSeat === p.seat;
-    const windChar = WIND_ZH[WINDS[seatWindOf(p.seat, gameState.dealerSeat)]!];
-    const heroOwesThem = gameState.laDebts.find((d) => d.debtor === 0 && d.creditor === p.seat);
-    const theyOweHero = gameState.laDebts.find((d) => d.debtor === p.seat && d.creditor === 0);
-
-    return (
-      <div
-        className={`rounded-2xl border p-2.5 transition-all ${
-          isActive
-            ? 'bg-emerald-950/85 border-amber-400/70 shadow-[0_0_20px_rgba(251,191,36,0.2)]'
-            : 'bg-black/35 border-emerald-500/20'
-        }`}
-      >
-        <div className="flex items-center justify-between gap-2 mb-1.5">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
-              {windChar}
-            </span>
-            <span className="text-xs font-bold text-white truncate">{p.name}</span>
-            {isDealer && (
-              <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold">
-                莊{gameState.dealerStreak > 0 ? `+${gameState.dealerStreak}` : ''}
-              </span>
-            )}
-            {p.declaredTing && (
-              <span className="px-1.5 py-0.5 rounded bg-rose-500 text-white text-[10px] font-extrabold animate-pulse">
-                報聽
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 font-mono-num text-xs">
-            <span className="text-[10px] text-emerald-200/60">{positionLabel}</span>
-            <span className={p.score >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-400 font-bold'}>
-              {p.score >= 0 ? `+${p.score}` : p.score}
-            </span>
-          </div>
-        </div>
-
-        {/* La badges */}
-        {(heroOwesThem || theyOweHero) && (
-          <div className="flex flex-wrap gap-1 mb-1.5">
-            {heroOwesThem && (
-              <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[10px] font-bold">
-                被拉{heroOwesThem.streakCount}口 ({heroOwesThem.amount}分)
-              </span>
-            )}
-            {theyOweHero && (
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold">
-                拉對方{theyOweHero.streakCount}口 ({theyOweHero.amount}分)
-              </span>
-            )}
-          </div>
-        )}
-
-        {/* Open Melds & Flowers */}
-        {(p.melds.length > 0 || p.flowers.length > 0) && (
-          <div className="flex flex-wrap items-center gap-2 mb-1.5">
-            {p.melds.map((m, mi) => (
-              <div key={mi} className="inline-flex gap-0.5 bg-black/35 p-0.5 rounded border border-white/10">
-                {m.tiles.map((t, ti) => (
-                  <MahjongTile
-                    key={ti}
-                    tile={t}
-                    size="xs"
-                    faceDown={m.kind === 'an_kong' && ti > 0 && ti < 3 && gameState.phase !== 'hand_over'}
-                  />
-                ))}
-              </div>
-            ))}
-            {p.flowers.length > 0 && (
-              <div className="inline-flex items-center gap-0.5 bg-amber-500/10 px-1 py-0.5 rounded border border-amber-400/25">
-                {p.flowers.map((fl, fi) => (
-                  <MahjongTile key={fi} tile={fl} size="xs" />
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Discard River */}
-        <div className="flex flex-wrap gap-1 min-h-[42px] bg-black/25 rounded-lg p-1.5 border border-white/5">
-          {p.discards.length === 0 ? (
-            <span className="text-[10px] text-emerald-200/35 self-center mx-auto">尚無捨牌</span>
-          ) : (
-            p.discards.map((t, di) => (
-              <MahjongTile
-                key={di}
-                tile={t}
-                size="xs"
-                sideways={p.declaredTing && di === p.tingDiscardIndex}
-                highlighted={
-                  gameState.lastDiscard?.seat === p.seat && di === p.discards.length - 1 ? 'drawn' : 'none'
-                }
-              />
-            ))
-          )}
-        </div>
-      </div>
-    );
   };
 
   // Separate newly drawn tile on right for ergonomic reading
@@ -317,37 +269,205 @@ export const TableView: React.FC<TableViewProps> = ({
     [gameState.decisionHistory],
   );
 
+  /** Renders a Majsoul-style character badge with Wind medallion, Dealer badge, Ting aura, and La debt tag. */
+  const renderAvatarPlate = (p: PlayerState, compact = false) => {
+    const isActive = gameState.activeSeat === p.seat && gameState.phase !== 'hand_over';
+    const isDealer = gameState.dealerSeat === p.seat;
+    const windChar = WIND_ZH[WINDS[seatWindOf(p.seat, gameState.dealerSeat)]!];
+    const meta = AVATAR_META[p.seat];
+    const heroOwesThem = gameState.laDebts.find((d) => d.debtor === 0 && d.creditor === p.seat);
+    const theyOweHero = gameState.laDebts.find((d) => d.debtor === p.seat && d.creditor === 0);
+
+    return (
+      <div
+        className={`inline-flex items-center gap-2 rounded-2xl px-2.5 py-1.5 backdrop-blur-md border transition-all ${
+          isActive
+            ? 'bg-amber-950/75 border-amber-400/80 shadow-[0_0_18px_rgba(251,191,36,0.35)]'
+            : p.declaredTing
+              ? 'bg-rose-950/65 border-rose-400/65 shadow-[0_0_14px_rgba(244,63,94,0.28)]'
+              : 'bg-black/55 border-amber-200/15'
+        }`}
+      >
+        <div
+          className={`relative w-8 h-8 rounded-full bg-gradient-to-br ${meta.gradient} flex items-center justify-center text-white font-black text-sm shadow-md ring-2 ${
+            isActive ? 'ring-amber-300' : 'ring-white/25'
+          }`}
+        >
+          {meta.glyph}
+          <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-slate-950 border border-amber-300/70 text-[9px] font-black text-amber-300 flex items-center justify-center">
+            {windChar}
+          </span>
+        </div>
+
+        <div className="min-w-0 leading-tight">
+          <div className="flex items-center gap-1">
+            <span className={`text-xs font-extrabold text-white truncate ${compact ? 'max-w-[84px]' : 'max-w-[140px]'}`}>
+              {compact ? meta.shortName : p.name}
+            </span>
+            {isDealer && (
+              <span className="px-1 py-[1px] rounded bg-amber-400 text-slate-950 text-[9px] font-black">
+                莊{gameState.dealerStreak > 0 ? `+${gameState.dealerStreak}` : ''}
+              </span>
+            )}
+            {p.declaredTing && (
+              <span className="px-1 py-[1px] rounded bg-rose-500 text-white text-[9px] font-black animate-pulse">
+                聽
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 mt-0.5">
+            <span className={`font-mono-num text-[11px] font-bold ${p.score >= 0 ? 'text-emerald-300' : 'text-rose-400'}`}>
+              {p.score >= 0 ? `+${p.score}` : p.score}
+            </span>
+            {heroOwesThem && (
+              <span className="px-1 rounded bg-rose-500/30 border border-rose-400/50 text-rose-200 text-[9px] font-bold">
+                被拉{heroOwesThem.streakCount}({heroOwesThem.amount})
+              </span>
+            )}
+            {theyOweHero && (
+              <span className="px-1 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 text-[9px] font-bold">
+                拉{theyOweHero.streakCount}({theyOweHero.amount})
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  /** Renders a clean 6-column discard river (authentic online mahjong 6-per-row grid). */
+  const renderRiver = (p: PlayerState, maxCols = 6) => {
+    return (
+      <div
+        className="grid gap-[3px] min-h-[78px] content-start p-1.5 rounded-xl bg-black/20 border border-emerald-200/10"
+        style={{ gridTemplateColumns: `repeat(${maxCols}, minmax(0, 27px))` }}
+      >
+        {p.discards.map((t, di) => {
+          const isLast = gameState.lastDiscard?.seat === p.seat && di === p.discards.length - 1;
+          return (
+            <MahjongTile
+              key={`${t}-${di}`}
+              tile={t}
+              size="xs"
+              variant="flat"
+              sideways={p.declaredTing && di === p.tingDiscardIndex}
+              latestDiscard={isLast}
+              highlighted={isLast ? 'drawn' : 'none'}
+            />
+          );
+        })}
+      </div>
+    );
+  };
+
+  /** Renders open melds + flower chips for an opponent cleanly on their table corner. */
+  const renderMeldsAndFlowers = (p: PlayerState, align: 'left' | 'right' = 'right') => {
+    if (p.melds.length === 0 && p.flowers.length === 0) return null;
+    return (
+      <div className={`flex flex-wrap items-center gap-1.5 ${align === 'right' ? 'justify-end' : 'justify-start'}`}>
+        {p.melds.map((m, mi) => (
+          <div key={mi} className="inline-flex gap-[1px] bg-black/35 p-[2px] rounded-md border border-amber-200/15">
+            {m.tiles.map((t, ti) => (
+              <MahjongTile
+                key={ti}
+                tile={t}
+                size="xs"
+                variant="flat"
+                faceDown={m.kind === 'an_kong' && ti > 0 && ti < 3 && gameState.phase !== 'hand_over'}
+              />
+            ))}
+          </div>
+        ))}
+        {p.flowers.length > 0 && (
+          <div className="inline-flex items-center gap-[2px] bg-amber-400/15 px-1.5 py-[2px] rounded-md border border-amber-400/35">
+            {p.flowers.map((fl, fi) => (
+              <MahjongTile key={fi} tile={fl} size="xs" variant="flat" />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  /** Compact visual green tile backs representing opponent concealed hand count (Majsoul realism!). */
+  const renderOpponentBackRow = (count: number, orientation: 'horizontal' | 'vertical') => {
+    const shown = Math.min(count, orientation === 'horizontal' ? 16 : 13);
+    if (orientation === 'horizontal') {
+      return (
+        <div className="hidden sm:flex items-center justify-center gap-[2px]">
+          {Array.from({ length: shown }).map((_, i) => (
+            <div
+              key={i}
+              className="w-[18px] h-[25px] rounded-[3px] border border-emerald-300/30"
+              style={{
+                background: 'linear-gradient(160deg, #1a8c6c 0%, #0d5e48 70%, #073f30 100%)',
+                boxShadow: 'inset 0 -2px 0 #e5dac2, 0 2px 4px rgba(0,0,0,0.45)',
+              }}
+            />
+          ))}
+        </div>
+      );
+    }
+    return (
+      <div className="hidden lg:flex flex-col items-center justify-center gap-[2px]">
+        {Array.from({ length: shown }).map((_, i) => (
+          <div
+            key={i}
+            className="w-[22px] h-[14px] rounded-[3px] border border-emerald-300/30"
+            style={{
+              background: 'linear-gradient(90deg, #1a8c6c 0%, #0d5e48 75%, #073f30 100%)',
+              boxShadow: 'inset -2px 0 0 #e5dac2, 0 1px 3px rgba(0,0,0,0.45)',
+            }}
+          />
+        ))}
+      </div>
+    );
+  };
+
+  const p0 = gameState.players[0]; // Bottom (Hero)
+  const p1 = gameState.players[1]; // Right (下家)
+  const p2 = gameState.players[2]; // Top (對家)
+  const p3 = gameState.players[3]; // Left (上家)
+
+  const activeTurnSeat = gameState.phase !== 'hand_over' ? gameState.activeSeat : -1;
+  const totalPendingLa = gameState.laDebts.reduce((s, d) => s + d.amount, 0);
+
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-      {/* LEFT / CENTER: 4-Player Mahjong Table */}
-      <div className="xl:col-span-8 flex flex-col gap-3">
-        {/* Top Table Status Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-[#0a1e19]/90 px-4 py-2.5">
-          <div className="flex items-center gap-3 flex-wrap">
-            <span className="px-2.5 py-1 rounded-lg bg-amber-400/15 border border-amber-400/35 text-amber-300 text-xs font-extrabold">
+    <div className={`grid grid-cols-1 gap-4 items-start ${coachEnabled ? 'xl:grid-cols-12' : 'max-w-[1160px] mx-auto'}`}>
+      {/* LEFT / MAIN STAGE: Mahjong Soul Square Online Table */}
+      <div className={`${coachEnabled ? 'xl:col-span-8' : 'col-span-1'} flex flex-col gap-2.5`}>
+        {/* Slim Top Controls Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300/20 bg-[#081713]/90 px-3.5 py-2 shadow-lg">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <span className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-amber-400/20 to-amber-500/10 border border-amber-400/40 text-amber-300 text-xs font-black">
               {WIND_ZH[WINDS[gameState.roundWindIndex]!]}風圈 · 第 {gameState.handNumber} 局
             </span>
-            <span className="text-xs text-emerald-100/85 font-mono-num">
-              牌牆剩餘 <strong className="text-emerald-300 text-sm">{gameState.wall.length}</strong> 張
-              <span className="text-[10px] text-emerald-300/60 ml-1">(無尾牌)</span>
+            <span className="text-[11px] text-emerald-100/75 font-mono-num">
+              底 {config.baseFaan} 番 {config.enableLaKick ? '· 拉踢制' : '· 單局制'} · 無尾牌
             </span>
-            <span className="text-xs text-emerald-100/75 font-mono-num">
-              底 {config.baseFaan} 番 {config.enableLaKick ? '· 拉踢開啟' : '· 單局結算'}
-            </span>
+            {gameState.phase === 'hand_over' && peekTableOnOver && (
+              <button
+                type="button"
+                onClick={() => setPeekTableOnOver(false)}
+                className="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 font-black text-xs cursor-pointer"
+              >
+                返回結算畫面
+              </button>
+            )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
               onClick={() => setCoachEnabled((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
                 coachEnabled
                   ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                  : 'bg-black/30 border-white/15 text-emerald-200/60 hover:text-white'
+                  : 'bg-black/40 border-white/15 text-emerald-200/70 hover:text-white'
               }`}
             >
               {coachEnabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-              {coachEnabled ? 'AI 教練：開啟' : '盲打模式 (覆盤看分)'}
+              {coachEnabled ? 'AI 教練：開' : '全螢幕盲打'}
             </button>
 
             <button
@@ -356,29 +476,27 @@ export const TableView: React.FC<TableViewProps> = ({
               className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
                 autoDiscardOnTing
                   ? 'bg-amber-400/15 border-amber-400/45 text-amber-200'
-                  : 'bg-black/30 border-white/15 text-emerald-200/60 hover:text-white'
+                  : 'bg-black/40 border-white/15 text-emerald-200/60 hover:text-white'
               }`}
               title="宣告聽牌（報聽）後自動打出非胡張摸牌，自摸或他家出沖會自動暫停"
             >
               <BellRing className="w-3.5 h-3.5" />
-              {autoDiscardOnTing ? '報聽自動切：開' : '報聽自動切：關'}
+              {autoDiscardOnTing ? '自動摸切：開' : '自動摸切：關'}
             </button>
 
             <button
               type="button"
-              onClick={() => setBotSpeedMs((s) => (s === 360 ? 100 : 360))}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-black/30 border border-white/15 text-emerald-200/80 hover:text-white cursor-pointer"
-              title="切換電腦出牌速度"
+              onClick={() => setBotSpeedMs((s) => (s === 360 ? 110 : 360))}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-black/40 border border-white/15 text-emerald-200/80 hover:text-white cursor-pointer"
             >
               <FastForward className="w-3.5 h-3.5" />
-              {botSpeedMs === 100 ? '極速' : '標準'}
+              {botSpeedMs === 110 ? '極速' : '標準'}
             </button>
 
             <button
               type="button"
               onClick={handleResetMatch}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-black/30 border border-white/15 text-emerald-200/80 hover:text-white cursor-pointer"
-              title="重開新牌局"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-black/40 border border-white/15 text-emerald-200/80 hover:text-white cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               重開
@@ -386,441 +504,584 @@ export const TableView: React.FC<TableViewProps> = ({
           </div>
         </div>
 
-        {/* Felt Table Area */}
-        <div className="mahjong-felt rounded-3xl border-2 border-emerald-700/50 p-3.5 shadow-2xl space-y-3">
-          {/* Top Seat: Seat 2 (對家) */}
-          <div className="max-w-xl mx-auto">{renderOpponentCard(gameState.players[2], '對家')}</div>
+        {/* === MAHJONG SOUL LACQUERED WOOD RIM + JADE FELT ARENA === */}
+        <div className="majsoul-wood-frame rounded-[28px] p-[8px] sm:p-[10px] relative">
+          <div className="mahjong-felt rounded-[20px] border border-amber-300/25 p-3 sm:p-4 relative overflow-hidden flex flex-col justify-between gap-3 min-h-[600px]">
+            {/* Subtle corner gold filigree accents */}
+            <div className="pointer-events-none absolute inset-2 rounded-[14px] border border-amber-300/10" />
 
-          {/* Middle Row: Seat 3 (上家 Left) & Seat 1 (下家 Right) */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {renderOpponentCard(gameState.players[3], '上家')}
-            {renderOpponentCard(gameState.players[1], '下家')}
-          </div>
-
-          {/* Hero Discard River & Event Feed */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-stretch">
-            <div className="md:col-span-8 rounded-2xl bg-black/30 border border-emerald-400/20 p-2.5">
-              <div className="flex items-center justify-between text-[11px] text-emerald-200/75 mb-1.5">
-                <span>自家牌河 (第 {gameState.totalTableDiscards} 巡張)</span>
-                {human.declaredTing && (
-                  <span className="text-amber-300 font-bold">已報聽 · 鎖定手牌 (+5番)</span>
-                )}
+            {/* === CALLIGRAPHIC ACTION CALLOUT POPUP (碰 / 上 / 槓 / 聽牌!) === */}
+            {callout && (
+              <div
+                key={callout.id}
+                className="pointer-events-none absolute top-[44%] left-1/2 z-40 animate-callout"
+              >
+                <div
+                  className={`px-7 py-2.5 rounded-2xl border-2 shadow-[0_0_40px_rgba(0,0,0,0.85)] backdrop-blur-md text-center ${
+                    callout.tone === 'rose'
+                      ? 'bg-gradient-to-r from-rose-900/95 via-red-800/95 to-rose-900/95 border-amber-300 text-amber-200'
+                      : callout.tone === 'emerald'
+                        ? 'bg-gradient-to-r from-emerald-950/95 via-emerald-800/95 to-emerald-950/95 border-emerald-300 text-emerald-100'
+                        : callout.tone === 'cyan'
+                          ? 'bg-gradient-to-r from-cyan-950/95 via-teal-800/95 to-cyan-950/95 border-cyan-300 text-cyan-100'
+                          : 'bg-gradient-to-r from-amber-950/95 via-amber-700/95 to-amber-950/95 border-amber-300 text-amber-100'
+                  }`}
+                >
+                  <div className="text-[10px] font-bold tracking-widest opacity-80">{callout.actor}</div>
+                  <div className="text-3xl font-black tracking-wider drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]">
+                    {callout.label}
+                  </div>
+                </div>
               </div>
-              <div className="flex flex-wrap gap-1 min-h-[44px]">
-                {human.discards.length === 0 ? (
-                  <span className="text-[11px] text-emerald-200/35 self-center mx-auto">尚未打出牌</span>
-                ) : (
-                  human.discards.map((t, di) => (
-                    <MahjongTile
-                      key={di}
-                      tile={t}
-                      size="xs"
-                      sideways={human.declaredTing && di === human.tingDiscardIndex}
-                    />
-                  ))
-                )}
+            )}
+
+            {/* === 1. TOP EDGE: 對家 (Seat 2) === */}
+            <div className="relative z-10 flex flex-col items-center gap-2">
+              <div className="w-full flex flex-wrap items-center justify-between gap-2">
+                <div className="flex-1 hidden sm:block" />
+                <div className="flex items-center gap-3 justify-center">
+                  {renderAvatarPlate(p2)}
+                </div>
+                <div className="flex-1 flex justify-end">
+                  {renderMeldsAndFlowers(p2, 'right')}
+                </div>
+              </div>
+              {renderOpponentBackRow(p2.concealed.length, 'horizontal')}
+            </div>
+
+            {/* === 2. MIDDLE 3-COLUMN ARENA (上家 Left | Center Compass + Top/Bottom Rivers | 下家 Right) === */}
+            <div className="relative z-10 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center my-auto">
+              {/* LEFT SIDE: 上家 (Seat 3) */}
+              <div className="md:col-span-4 flex flex-col gap-2 items-start">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {renderAvatarPlate(p3, true)}
+                  {renderMeldsAndFlowers(p3, 'left')}
+                </div>
+                <div className="flex items-center gap-2 w-full">
+                  {renderOpponentBackRow(p3.concealed.length, 'vertical')}
+                  <div className="flex-1 flex justify-start md:justify-end">
+                    {renderRiver(p3, 6)}
+                  </div>
+                </div>
+              </div>
+
+              {/* CENTER CORE: Top River (p2) + Center Compass Hub + Bottom River (p0) */}
+              <div className="md:col-span-4 flex flex-col items-center gap-2">
+                {/* 對家 Discard River */}
+                {renderRiver(p2, 6)}
+
+                {/* MAHJONG SOUL CENTER COMPASS HUB */}
+                <div className="majsoul-compass relative w-[186px] h-[142px] rounded-2xl border-2 border-amber-400/45 flex flex-col items-center justify-between p-2 select-none">
+                  {/* Top Edge: 對家 Seat Wind & Score */}
+                  <div
+                    className={`w-full flex items-center justify-center gap-1.5 text-[10px] font-mono-num px-2 py-0.5 rounded-md transition-all ${
+                      activeTurnSeat === 2
+                        ? 'bg-amber-400/25 text-amber-200 ring-1 ring-amber-400/70 font-black'
+                        : 'text-emerald-200/65'
+                    }`}
+                  >
+                    <span className="font-bold text-amber-300">
+                      {WIND_ZH[WINDS[seatWindOf(2, gameState.dealerSeat)]!]}
+                    </span>
+                    <span>{p2.score >= 0 ? `+${p2.score}` : p2.score}</span>
+                  </div>
+
+                  {/* Middle Row: Left (上家) | Round & Wall Core | Right (下家) */}
+                  <div className="w-full flex items-center justify-between gap-1 my-auto">
+                    <div
+                      className={`flex flex-col items-center justify-center px-1.5 py-1 rounded-md text-[10px] font-mono-num transition-all ${
+                        activeTurnSeat === 3
+                          ? 'bg-amber-400/25 text-amber-200 ring-1 ring-amber-400/70 font-black'
+                          : 'text-emerald-200/65'
+                      }`}
+                    >
+                      <span className="font-bold text-amber-300">
+                        {WIND_ZH[WINDS[seatWindOf(3, gameState.dealerSeat)]!]}
+                      </span>
+                      <span>{p3.score >= 0 ? `+${p3.score}` : p3.score}</span>
+                    </div>
+
+                    {/* Center Round + Giant Gold Wall Counter */}
+                    <div className="text-center px-1">
+                      <div className="text-[11px] font-black text-amber-300 tracking-wide">
+                        {WIND_ZH[WINDS[gameState.roundWindIndex]!]} {gameState.handNumber} 局
+                      </div>
+                      <div className="text-xl font-black font-mono-num text-white leading-none my-0.5 drop-shadow">
+                        餘 <span className="text-amber-300">{gameState.wall.length}</span>
+                      </div>
+                      <div className="text-[9px] text-emerald-300/75 font-mono-num">
+                        {gameState.dealerStreak > 0 ? `連${gameState.dealerStreak}莊` : '初莊'}
+                        {totalPendingLa > 0 ? ` · 拉${totalPendingLa}` : ''}
+                      </div>
+                    </div>
+
+                    <div
+                      className={`flex flex-col items-center justify-center px-1.5 py-1 rounded-md text-[10px] font-mono-num transition-all ${
+                        activeTurnSeat === 1
+                          ? 'bg-amber-400/25 text-amber-200 ring-1 ring-amber-400/70 font-black'
+                          : 'text-emerald-200/65'
+                      }`}
+                    >
+                      <span className="font-bold text-amber-300">
+                        {WIND_ZH[WINDS[seatWindOf(1, gameState.dealerSeat)]!]}
+                      </span>
+                      <span>{p1.score >= 0 ? `+${p1.score}` : p1.score}</span>
+                    </div>
+                  </div>
+
+                  {/* Bottom Edge: 自家 Seat Wind & Score */}
+                  <div
+                    className={`w-full flex items-center justify-center gap-1.5 text-[10px] font-mono-num px-2 py-0.5 rounded-md transition-all ${
+                      activeTurnSeat === 0
+                        ? 'bg-amber-400/25 text-amber-200 ring-1 ring-amber-400/70 font-black'
+                        : 'text-emerald-200/65'
+                    }`}
+                  >
+                    <span className="font-bold text-amber-300">
+                      {WIND_ZH[WINDS[seatWindOf(0, gameState.dealerSeat)]!]}
+                    </span>
+                    <span>{p0.score >= 0 ? `+${p0.score}` : p0.score}</span>
+                  </div>
+                </div>
+
+                {/* 自家 Discard River */}
+                {renderRiver(p0, 6)}
+              </div>
+
+              {/* RIGHT SIDE: 下家 (Seat 1) */}
+              <div className="md:col-span-4 flex flex-col gap-2 items-end">
+                <div className="flex items-center gap-2 flex-wrap justify-end">
+                  {renderMeldsAndFlowers(p1, 'right')}
+                  {renderAvatarPlate(p1, true)}
+                </div>
+                <div className="flex items-center gap-2 w-full justify-end">
+                  <div className="flex-1 flex justify-end md:justify-start">
+                    {renderRiver(p1, 6)}
+                  </div>
+                  {renderOpponentBackRow(p1.concealed.length, 'vertical')}
+                </div>
               </div>
             </div>
 
-            <div className="md:col-span-4 rounded-2xl bg-black/40 border border-white/10 p-2.5 max-h-[115px] overflow-y-auto space-y-1">
-              <div className="text-[10px] font-bold text-emerald-300/70 uppercase tracking-wider">牌局記錄</div>
+            {/* === 3. FLOATING MAJSOUL ACTION BUTTONS (Claim / Hu / Kong / Ting) === */}
+            {(gameState.phase === 'await_claim' && gameState.pendingClaim) ||
+            (isHumanTurn && (canSelfHu || selfKongs.length > 0 || (tingCandidates.length > 0 && !human.declaredTing))) ? (
+              <div className="relative z-20 flex flex-wrap items-center justify-end gap-2 px-2">
+                {/* Pending Opponent Discard Claim Controls */}
+                {gameState.phase === 'await_claim' && gameState.pendingClaim && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-slate-950/85 border-2 border-amber-400/70 px-3.5 py-2 shadow-[0_8px_32px_rgba(0,0,0,0.75)] backdrop-blur-md">
+                    <div className="flex items-center gap-2 pr-2 border-r border-white/15">
+                      <MahjongTile tile={gameState.pendingClaim.tile} size="xs" variant="flat" highlighted="drawn" />
+                      <div className="text-[11px] leading-tight">
+                        <div className="text-amber-300 font-black">
+                          {AVATAR_META[gameState.pendingClaim.discarder].shortName}
+                          {gameState.pendingClaim.isQiangGang ? ' 加槓' : ' 打出'}
+                        </div>
+                        <div className="text-white font-bold">{TILE_SHORT_ZH[gameState.pendingClaim.tile]}</div>
+                      </div>
+                    </div>
+
+                    {gameState.pendingClaim.canHu && (
+                      <button
+                        type="button"
+                        onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'hu'))}
+                        className="px-5 py-2 rounded-xl bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 text-slate-950 font-black text-base shadow-[0_0_24px_rgba(251,191,36,0.75)] hover:brightness-110 cursor-pointer animate-pulse"
+                      >
+                        食糊！
+                      </button>
+                    )}
+                    {gameState.pendingClaim.canMingKong && (
+                      <button
+                        type="button"
+                        onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'ming_kong'))}
+                        className="px-4 py-2 rounded-xl bg-gradient-to-b from-purple-400 to-purple-600 text-white font-black text-sm shadow-lg hover:brightness-110 cursor-pointer"
+                      >
+                        槓
+                      </button>
+                    )}
+                    {gameState.pendingClaim.canPung && (
+                      <button
+                        type="button"
+                        onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'pung'))}
+                        className="px-4 py-2 rounded-xl bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950 font-black text-sm shadow-lg hover:brightness-110 cursor-pointer"
+                      >
+                        碰
+                      </button>
+                    )}
+                    {gameState.pendingClaim.chowOptions.map((c, ci) => (
+                      <button
+                        key={ci}
+                        type="button"
+                        onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'chow', c))}
+                        className="px-3.5 py-2 rounded-xl bg-gradient-to-b from-cyan-400 to-teal-600 text-slate-950 font-black text-sm shadow-lg hover:brightness-110 cursor-pointer"
+                      >
+                        上 {c.map((x) => TILE_SHORT_ZH[x]).join('')}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'pass'))}
+                      className="px-4 py-2 rounded-xl bg-white/10 border border-white/25 text-slate-100 font-bold text-sm hover:bg-white/20 cursor-pointer"
+                    >
+                      過
+                    </button>
+                  </div>
+                )}
+
+                {/* Self-Turn Floating Controls (自摸 / 暗槓 / 加槓 / 聽牌) */}
+                {isHumanTurn && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canSelfHu && (
+                      <button
+                        type="button"
+                        onClick={() => setGameState((prev) => executeSelfDrawHu(prev, 0))}
+                        className="px-6 py-2.5 rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 text-slate-950 font-black text-base shadow-[0_0_28px_rgba(251,191,36,0.85)] hover:brightness-110 cursor-pointer animate-bounce"
+                      >
+                        🏆 自摸！
+                      </button>
+                    )}
+                    {selfKongs.map((k) => (
+                      <button
+                        key={`${k.kind}-${k.tile}`}
+                        type="button"
+                        onClick={() => setGameState((prev) => executeSelfKong(prev, 0, k.kind, k.tile))}
+                        className="px-4 py-2 rounded-xl bg-gradient-to-b from-purple-400 to-indigo-600 text-white font-black text-sm shadow-lg border border-purple-200/40 hover:brightness-110 cursor-pointer"
+                      >
+                        {k.kind === 'an_kong'
+                          ? `暗槓 ${TILE_SHORT_ZH[k.tile]} (+${config.enableInstantCash ? '15現金' : '2番'})`
+                          : `加槓 ${TILE_SHORT_ZH[k.tile]}`}
+                      </button>
+                    ))}
+                    {tingCandidates.length > 0 && !human.declaredTing && (
+                      <button
+                        type="button"
+                        onClick={() => setTingMode((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-black shadow-lg border cursor-pointer transition ${
+                          tingMode
+                            ? 'bg-rose-500 text-white border-rose-200'
+                            : 'bg-gradient-to-b from-rose-500 to-red-700 text-amber-100 border-amber-300/60 hover:brightness-110'
+                        }`}
+                      >
+                        <BellRing className="w-4 h-4" />
+                        {tingMode ? '取消報聽' : '聽牌 (+5番)'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            {/* === 4. BOTTOM EDGE: HERO (Seat 0) NAMEPLATE, MELDS, & 3D UPRIGHT HAND RACK === */}
+            <div className="relative z-10 space-y-2 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  {renderAvatarPlate(p0)}
+                  <span className="text-xs text-amber-100/85 bg-black/35 px-3 py-1 rounded-full border border-white/10">
+                    {isHumanTurn
+                      ? tingMode
+                        ? '🔔 請點擊高亮手牌以宣告聽牌！'
+                        : human.declaredTing
+                          ? canSelfHu
+                            ? '🏆 自摸可食糊！'
+                            : autoDiscardOnTing
+                              ? '已報聽 · 自動摸切中'
+                              : '已報聽 · 請切出剛摸的牌'
+                          : '輪到你出牌 · 點擊一張手牌切出'
+                      : gameState.phase === 'await_claim'
+                        ? '可選擇鳴牌或過水'
+                        : gameState.phase === 'hand_over'
+                          ? '本局已結束'
+                          : `${AVATAR_META[gameState.activeSeat].shortName} 思考中…`}
+                  </span>
+                </div>
+
+                {/* Hero Open Melds & Flowers on bottom-right just like Mahjong Soul */}
+                {renderMeldsAndFlowers(p0, 'right')}
+              </div>
+
+              {/* Hero 16/17-Tile 3D Upright Hand Rack */}
+              <div className="rounded-2xl bg-gradient-to-b from-black/30 to-black/55 border border-amber-200/15 px-2.5 pt-4 pb-2.5 overflow-x-auto shadow-inner">
+                <div className="flex items-end justify-center gap-[3px] min-w-max">
+                  {heroTilesWithDraw.main.map((tile, i) => {
+                    const evInfo = coachEnabled ? evalByTile.get(tile) : undefined;
+                    const isTingAllowed = !tingMode || tingCandidates.includes(tile);
+                    const isDisabled =
+                      !isHumanTurn ||
+                      tile === human.lastClaimForbiddenDiscard ||
+                      (human.declaredTing && Boolean(heroTilesWithDraw.drawn)) ||
+                      !isTingAllowed;
+
+                    const highlight =
+                      hoveredCoachTile === tile
+                        ? 'wait'
+                        : tingMode && tingCandidates.includes(tile)
+                          ? 'wait'
+                          : evInfo?.isBest
+                            ? 'best'
+                            : evInfo?.isSafe
+                              ? 'safe'
+                              : evInfo && evInfo.danger >= 40
+                                ? 'danger'
+                                : 'none';
+
+                    return (
+                      <MahjongTile
+                        key={`${tile}-${i}`}
+                        tile={tile}
+                        size="md"
+                        variant="upright"
+                        disabled={isDisabled}
+                        highlighted={highlight}
+                        badgeText={
+                          evInfo?.isBest
+                            ? '最佳'
+                            : evInfo?.isSafe
+                              ? '安全'
+                              : evInfo && evInfo.danger >= 40
+                                ? `危${evInfo.danger}%`
+                                : undefined
+                        }
+                        badgeTone={evInfo?.isBest ? 'emerald' : evInfo?.isSafe ? 'sky' : 'rose'}
+                        onClick={() => handleDiscardClick(tile)}
+                      />
+                    );
+                  })}
+
+                  {/* Separated Newly Drawn Tile (自摸 / 剛摸位) */}
+                  {heroTilesWithDraw.drawn && (
+                    <div className="ml-3 pl-2.5 border-l-2 border-amber-400/40">
+                      {(() => {
+                        const tile = heroTilesWithDraw.drawn;
+                        const evInfo = coachEnabled ? evalByTile.get(tile) : undefined;
+                        const isTingAllowed = !tingMode || tingCandidates.includes(tile);
+                        return (
+                          <MahjongTile
+                            tile={tile}
+                            size="md"
+                            variant="upright"
+                            disabled={!isHumanTurn || !isTingAllowed}
+                            highlighted={
+                              hoveredCoachTile === tile
+                                ? 'wait'
+                                : evInfo?.isBest
+                                  ? 'best'
+                                  : evInfo && evInfo.danger >= 40
+                                    ? 'danger'
+                                    : 'drawn'
+                            }
+                            badgeText={evInfo?.isBest ? '模切最佳' : '剛摸'}
+                            badgeTone={evInfo?.isBest ? 'emerald' : 'amber'}
+                            onClick={() => handleDiscardClick(tile)}
+                          />
+                        );
+                      })()}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* === 5. MAHJONG SOUL 和了 / 流局 SETTLEMENT OVERLAY MODAL === */}
+            {gameState.phase === 'hand_over' && gameState.handOver && !peekTableOnOver && (
+              <div className="absolute inset-0 z-30 bg-slate-950/82 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
+                <div className="w-full max-w-2xl rounded-3xl border-2 border-amber-400/65 bg-gradient-to-b from-[#162b24]/98 via-[#0d1c18]/98 to-[#091310]/98 p-5 sm:p-6 shadow-[0_24px_64px_rgba(0,0,0,0.85)] space-y-4 my-auto">
+                  {/* Top Calligraphic Victory Header */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-300/20 pb-3.5">
+                    <div className="flex items-center gap-3">
+                      <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-300 to-orange-500 flex items-center justify-center text-slate-950 shadow-lg">
+                        <Trophy className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-amber-300/80 font-bold tracking-widest uppercase">
+                          第 {gameState.handNumber} 局結算
+                        </div>
+                        <h3 className="text-xl font-black text-amber-300">
+                          {gameState.handOver.outcome === 'draw'
+                            ? '流局（牌牆摸盡）'
+                            : gameState.handOver.outcome === 'flower_win'
+                              ? `${gameState.players[gameState.handOver.winner!].name} · ${gameState.handOver.flowerWinLabel}！`
+                              : `${gameState.players[gameState.handOver.winner!].name} ${
+                                  gameState.handOver.discarder === null ? '自摸和了！' : '食出沖和了！'
+                                }`}
+                        </h3>
+                      </div>
+                    </div>
+
+                    {/* Hero Hand AI Grade Badge */}
+                    <div className="flex items-center gap-2.5 rounded-2xl bg-black/45 border border-emerald-400/35 px-3.5 py-2">
+                      <div className="text-right">
+                        <div className="text-[10px] text-emerald-200/70">本局你的 AI 評級</div>
+                        <div className="text-xs font-black text-emerald-300 font-mono-num">
+                          {handAccuracy.score} 分 · 損失 {handAccuracy.totalEvLoss}
+                        </div>
+                      </div>
+                      <span className="w-9 h-9 rounded-xl bg-emerald-400 text-slate-950 font-black text-lg flex items-center justify-center shadow">
+                        {handAccuracy.grade}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Winning Hand Tiles + Itemized Faan Grid */}
+                  {gameState.handOver.outcome === 'win' &&
+                    gameState.handOver.winner !== undefined &&
+                    gameState.handOver.scoreResult && (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-center gap-1 bg-black/40 rounded-2xl p-3 border border-amber-200/15">
+                          {gameState.players[gameState.handOver.winner].melds.map((m, mi) => (
+                            <div key={mi} className="inline-flex gap-[2px] mr-2">
+                              {m.tiles.map((t, ti) => (
+                                <MahjongTile key={ti} tile={t} size="xs" variant="flat" />
+                              ))}
+                            </div>
+                          ))}
+                          {gameState.players[gameState.handOver.winner].concealed.map((t, i) => (
+                            <MahjongTile
+                              key={i}
+                              tile={t}
+                              size="xs"
+                              variant="upright"
+                              highlighted={t === gameState.handOver?.winningTile ? 'wait' : 'none'}
+                            />
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-[180px] overflow-y-auto pr-1">
+                          {gameState.handOver.scoreResult.items.map((item, i) => (
+                            <div
+                              key={`${item.id}-${i}`}
+                              className="flex items-center justify-between rounded-xl bg-black/35 border border-amber-300/20 px-3 py-1.5 text-xs"
+                            >
+                              <span className="text-emerald-50 font-bold truncate">
+                                {item.name}
+                                {item.count && item.count > 1 ? ` ×${item.count}` : ''}
+                              </span>
+                              <span className="font-mono-num font-black text-amber-300 ml-1">+{item.faan}</span>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center justify-between rounded-2xl bg-gradient-to-r from-amber-500/20 via-amber-400/10 to-emerald-500/15 border border-amber-400/40 px-4 py-2.5">
+                          <span className="text-xs font-bold text-amber-200">
+                            總計番數（含底 {gameState.handOver.scoreResult.baseFaan} 番）
+                          </span>
+                          <span className="text-xl font-black font-mono-num text-amber-300">
+                            {gameState.handOver.scoreResult.totalFaan} 番 · {gameState.handOver.scoreResult.totalWithBase} 分
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                  {/* La/Kick Settlement Strip */}
+                  {gameState.handOver.laEvents.length > 0 && (
+                    <div className="rounded-xl bg-amber-500/10 border border-amber-400/30 px-3.5 py-2 text-xs text-amber-200 flex items-center gap-2">
+                      <Flame className="w-4 h-4 shrink-0 text-amber-400" />
+                      <span>{gameState.handOver.laEvents.join(' ｜ ')}</span>
+                    </div>
+                  )}
+
+                  {/* Action Footer */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setPeekTableOnOver(true)}
+                      className="px-3.5 py-2 rounded-xl bg-white/10 border border-white/15 text-emerald-100 text-xs font-bold hover:bg-white/15 cursor-pointer"
+                    >
+                      查看牌桌
+                    </button>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={onOpenReplay}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 font-bold text-xs hover:bg-emerald-500/30 cursor-pointer"
+                      >
+                        <History className="w-4 h-4" />
+                        牌譜覆盤
+                      </button>
+                      {canCutLa && (
+                        <button
+                          type="button"
+                          onClick={() => handleNextHand(true)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500/25 border border-rose-400/50 text-rose-200 font-bold text-xs hover:bg-rose-500/35 cursor-pointer"
+                        >
+                          <Scissors className="w-4 h-4" />
+                          三口斬拉
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleNextHand(false)}
+                        className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-gradient-to-r from-amber-300 to-amber-500 text-slate-950 font-black text-xs shadow-lg hover:brightness-110 cursor-pointer"
+                      >
+                        <Play className="w-4 h-4" />
+                        開始下一局
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Compact Collapsible Live Ticker Bar Below Wooden Rim */}
+        <div className="rounded-xl border border-white/10 bg-black/35 px-3.5 py-2">
+          <button
+            type="button"
+            onClick={() => setShowLogDrawer((v) => !v)}
+            className="w-full flex items-center justify-between text-xs text-emerald-100/80 cursor-pointer"
+          >
+            <span className="truncate">
+              <strong className="text-amber-300/90 mr-2">最新動態</strong>
+              {gameState.logs[gameState.logs.length - 1]?.text ?? '牌局進行中'}
+            </span>
+            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300/70 shrink-0 ml-2">
+              {showLogDrawer ? '收起記錄' : `展開記錄 (${gameState.logs.length})`}
+              {showLogDrawer ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </span>
+          </button>
+          {showLogDrawer && (
+            <div className="mt-2 pt-2 border-t border-white/10 max-h-[120px] overflow-y-auto space-y-1">
               {gameState.logs
-                .slice(-8)
+                .slice(-14)
                 .reverse()
                 .map((log) => (
                   <div
                     key={log.id}
-                    className={`text-[11px] leading-snug ${
+                    className={`text-[11px] ${
                       log.tone === 'win'
                         ? 'text-amber-300 font-bold'
                         : log.tone === 'cash'
                           ? 'text-emerald-300 font-semibold'
                           : log.tone === 'alert'
                             ? 'text-rose-300 font-semibold'
-                            : 'text-emerald-100/75'
+                            : 'text-emerald-100/70'
                     }`}
                   >
                     {log.text}
                   </div>
                 ))}
             </div>
-          </div>
-
-          {/* Pending Claim Action Bar (Hu / Pung / Kong / Chow / Pass) */}
-          {gameState.phase === 'await_claim' && gameState.pendingClaim && (
-            <div className="rounded-2xl border-2 border-amber-400/70 bg-[#1a1608]/95 p-3.5 shadow-xl flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <MahjongTile tile={gameState.pendingClaim.tile} size="sm" highlighted="drawn" />
-                <div>
-                  <div className="text-sm font-extrabold text-amber-300">
-                    {gameState.players[gameState.pendingClaim.discarder].name}{' '}
-                    {gameState.pendingClaim.isQiangGang ? '加槓可搶槓！' : `打出 ${TILE_SHORT_ZH[gameState.pendingClaim.tile]}`}
-                  </div>
-                  <div className="text-xs text-amber-100/75">請選擇鳴牌動作或過水保留門清</div>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {gameState.pendingClaim.canHu && (
-                  <button
-                    type="button"
-                    onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'hu'))}
-                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-black text-sm shadow-lg hover:brightness-110 cursor-pointer"
-                  >
-                    🏆 食糊！
-                  </button>
-                )}
-                {gameState.pendingClaim.canMingKong && (
-                  <button
-                    type="button"
-                    onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'ming_kong'))}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 cursor-pointer"
-                  >
-                    明槓 (+1番)
-                  </button>
-                )}
-                {gameState.pendingClaim.canPung && (
-                  <button
-                    type="button"
-                    onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'pung'))}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-bold text-xs hover:bg-emerald-500 cursor-pointer"
-                  >
-                    碰 {TILE_SHORT_ZH[gameState.pendingClaim.tile]}
-                  </button>
-                )}
-                {gameState.pendingClaim.chowOptions.map((c, ci) => (
-                  <button
-                    key={ci}
-                    type="button"
-                    onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'chow', c))}
-                    className="px-3 py-2 rounded-xl bg-teal-600 text-white font-bold text-xs hover:bg-teal-500 cursor-pointer"
-                  >
-                    上 {c.map((x) => TILE_SHORT_ZH[x]).join('')}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'pass'))}
-                  className="px-3.5 py-2 rounded-xl bg-white/10 border border-white/20 text-emerald-100 font-bold text-xs hover:bg-white/20 cursor-pointer"
-                >
-                  過水
-                </button>
-              </div>
-            </div>
           )}
-
-          {/* Hero Control Bar (Self-Draw Hu / Ting / An-Kong / Add-Kong) */}
-          {isHumanTurn && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-black/35 border border-emerald-400/25 px-3.5 py-2">
-              <div className="flex items-center gap-2 text-xs">
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500 text-slate-950 font-extrabold">
-                  {WIND_ZH[WINDS[seatWindOf(0, gameState.dealerSeat)]!]}位 · 你
-                </span>
-                {gameState.dealerSeat === 0 && (
-                  <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-extrabold">
-                    莊家 (2n+1={2 * gameState.dealerStreak + 1}番)
-                  </span>
-                )}
-                <span className="font-mono-num font-bold text-emerald-300">
-                  總分 {human.score >= 0 ? `+${human.score}` : human.score}
-                </span>
-                <span className="text-emerald-200/70 hidden sm:inline">
-                  {tingMode
-                    ? '🔔 請點擊高亮牌張以宣告聽牌！'
-                    : human.declaredTing
-                      ? canSelfHu
-                        ? '🏆 自摸可食糊！請點擊「自摸食糊」'
-                        : autoDiscardOnTing
-                          ? '已報聽：自動摸切中（自摸/食糊將自動暫停）'
-                          : '已報聽：請切出剛摸入的牌'
-                      : '請點擊一張手牌切出'}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {canSelfHu && (
-                  <button
-                    type="button"
-                    onClick={() => setGameState((prev) => executeSelfDrawHu(prev, 0))}
-                    className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-black text-xs shadow-lg hover:brightness-110 cursor-pointer animate-bounce"
-                  >
-                    🏆 自摸食糊！
-                  </button>
-                )}
-
-                {selfKongs.map((k) => (
-                  <button
-                    key={`${k.kind}-${k.tile}`}
-                    type="button"
-                    onClick={() => setGameState((prev) => executeSelfKong(prev, 0, k.kind, k.tile))}
-                    className="px-3 py-1.5 rounded-xl bg-amber-500/25 border border-amber-400/60 text-amber-200 font-bold text-xs hover:bg-amber-500/35 cursor-pointer"
-                  >
-                    {k.kind === 'an_kong'
-                      ? `暗槓 ${TILE_SHORT_ZH[k.tile]} (+${config.enableInstantCash ? '15現金' : '2番'})`
-                      : `加槓 ${TILE_SHORT_ZH[k.tile]}`}
-                  </button>
-                ))}
-
-                {tingCandidates.length > 0 && !human.declaredTing && (
-                  <button
-                    type="button"
-                    onClick={() => setTingMode((v) => !v)}
-                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-extrabold border cursor-pointer transition ${
-                      tingMode
-                        ? 'bg-rose-500 text-white border-rose-300'
-                        : 'bg-amber-400/20 text-amber-300 border-amber-400/50 hover:bg-amber-400/30'
-                    }`}
-                  >
-                    <BellRing className="w-3.5 h-3.5" />
-                    {tingMode ? '取消報聽' : '宣告聽牌 (+5番)'}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Hero Open Melds & Flowers */}
-          {(human.melds.length > 0 || human.flowers.length > 0) && (
-            <div className="flex flex-wrap items-center gap-2.5 px-1">
-              {human.melds.map((m, mi) => (
-                <div key={mi} className="inline-flex gap-0.5 bg-black/40 p-1 rounded-lg border border-emerald-400/25">
-                  {m.tiles.map((t, ti) => (
-                    <MahjongTile key={ti} tile={t} size="sm" />
-                  ))}
-                  <span className="text-[9px] text-emerald-300/70 self-end px-1">
-                    {m.kind === 'an_kong' ? '暗槓' : m.kind === 'chow' ? '上' : m.kind === 'pung' ? '碰' : '明槓'}
-                  </span>
-                </div>
-              ))}
-              {human.flowers.length > 0 && (
-                <div className="inline-flex items-center gap-1 bg-amber-500/10 px-2 py-1 rounded-lg border border-amber-400/30">
-                  <span className="text-[10px] text-amber-300 font-bold mr-0.5">花牌</span>
-                  {human.flowers.map((fl, fi) => (
-                    <MahjongTile key={fi} tile={fl} size="xs" />
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Hero 16/17-Tile Hand Rack */}
-          <div className="rounded-2xl bg-black/35 border border-emerald-400/25 px-3 pt-4 pb-3 overflow-x-auto">
-            <div className="flex items-end justify-center gap-1 min-w-max">
-              {heroTilesWithDraw.main.map((tile, i) => {
-                const evInfo = coachEnabled ? evalByTile.get(tile) : undefined;
-                const isTingAllowed = !tingMode || tingCandidates.includes(tile);
-                const isDisabled =
-                  !isHumanTurn ||
-                  tile === human.lastClaimForbiddenDiscard ||
-                  (human.declaredTing && Boolean(heroTilesWithDraw.drawn)) ||
-                  !isTingAllowed;
-
-                const highlight =
-                  hoveredCoachTile === tile
-                    ? 'wait'
-                    : tingMode && tingCandidates.includes(tile)
-                      ? 'wait'
-                      : evInfo?.isBest
-                        ? 'best'
-                        : evInfo?.isSafe
-                          ? 'safe'
-                          : evInfo && evInfo.danger >= 40
-                            ? 'danger'
-                            : 'none';
-
-                return (
-                  <MahjongTile
-                    key={`${tile}-${i}`}
-                    tile={tile}
-                    size="md"
-                    disabled={isDisabled}
-                    highlighted={highlight}
-                    badgeText={
-                      evInfo?.isBest
-                        ? '最佳'
-                        : evInfo?.isSafe
-                          ? '安全'
-                          : evInfo && evInfo.danger >= 40
-                            ? `危${evInfo.danger}%`
-                            : undefined
-                    }
-                    badgeTone={evInfo?.isBest ? 'emerald' : evInfo?.isSafe ? 'sky' : 'rose'}
-                    onClick={() => handleDiscardClick(tile)}
-                  />
-                );
-              })}
-
-              {/* Separated Newly Drawn Tile */}
-              {heroTilesWithDraw.drawn && (
-                <div className="ml-3 pl-3 border-l border-amber-400/35">
-                  {(() => {
-                    const tile = heroTilesWithDraw.drawn;
-                    const evInfo = coachEnabled ? evalByTile.get(tile) : undefined;
-                    const isTingAllowed = !tingMode || tingCandidates.includes(tile);
-                    return (
-                      <MahjongTile
-                        tile={tile}
-                        size="md"
-                        disabled={!isHumanTurn || !isTingAllowed}
-                        highlighted={
-                          hoveredCoachTile === tile
-                            ? 'wait'
-                            : evInfo?.isBest
-                              ? 'best'
-                              : evInfo && evInfo.danger >= 40
-                                ? 'danger'
-                                : 'drawn'
-                        }
-                        badgeText={evInfo?.isBest ? '模切最佳' : '剛摸'}
-                        badgeTone={evInfo?.isBest ? 'emerald' : 'amber'}
-                        onClick={() => handleDiscardClick(tile)}
-                      />
-                    );
-                  })()}
-                </div>
-              )}
-            </div>
-          </div>
         </div>
-
-        {/* Hand Over Settlement Banner */}
-        {gameState.phase === 'hand_over' && gameState.handOver && (
-          <div className="rounded-3xl border-2 border-amber-400/60 bg-gradient-to-br from-[#122922] to-[#0a1814] p-5 shadow-2xl space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300">
-                  <Trophy className="w-6 h-6" />
-                </div>
-                <div>
-                  <h3 className="text-lg font-black text-amber-300">
-                    {gameState.handOver.outcome === 'draw'
-                      ? '本局流局（牌牆摸盡）'
-                      : gameState.handOver.outcome === 'flower_win'
-                        ? `${gameState.players[gameState.handOver.winner!].name} · ${gameState.handOver.flowerWinLabel}！`
-                        : `${gameState.players[gameState.handOver.winner!].name} ${
-                            gameState.handOver.discarder === null ? '自摸食糊！' : '食出沖！'
-                          }`}
-                  </h3>
-                  <p className="text-xs text-emerald-200/75">
-                    {gameState.handOver.scoreResult
-                      ? `合共 ${gameState.handOver.scoreResult.totalFaan} 番 + 底 ${gameState.handOver.scoreResult.baseFaan} 番 = ${gameState.handOver.scoreResult.totalWithBase} 分`
-                      : gameState.handOver.laEvents.join(' · ')}
-                  </p>
-                </div>
-              </div>
-
-              {/* Human Hand Accuracy Pill */}
-              <div className="flex items-center gap-2 rounded-2xl bg-black/35 border border-emerald-400/30 px-3.5 py-2">
-                <div className="text-right">
-                  <div className="text-[10px] text-emerald-200/65">本局你的 AI 評級</div>
-                  <div className="text-sm font-black text-emerald-300 font-mono-num">
-                    {handAccuracy.score} 分 · 損失 {handAccuracy.totalEvLoss}
-                  </div>
-                </div>
-                <span className="w-9 h-9 rounded-xl bg-emerald-500 text-slate-950 font-black text-lg flex items-center justify-center">
-                  {handAccuracy.grade}
-                </span>
-              </div>
-            </div>
-
-            {/* Winning Hand Tiles + Faan Breakdown */}
-            {gameState.handOver.outcome === 'win' && gameState.handOver.winner !== undefined && gameState.handOver.scoreResult && (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-1.5 bg-black/30 rounded-xl p-2.5 border border-white/10">
-                  {gameState.players[gameState.handOver.winner].melds.map((m, mi) => (
-                    <div key={mi} className="inline-flex gap-0.5 mr-2">
-                      {m.tiles.map((t, ti) => (
-                        <MahjongTile key={ti} tile={t} size="xs" />
-                      ))}
-                    </div>
-                  ))}
-                  {gameState.players[gameState.handOver.winner].concealed.map((t, i) => (
-                    <MahjongTile
-                      key={i}
-                      tile={t}
-                      size="xs"
-                      highlighted={t === gameState.handOver?.winningTile ? 'wait' : 'none'}
-                    />
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-                  {gameState.handOver.scoreResult.items.map((item, i) => (
-                    <div
-                      key={`${item.id}-${i}`}
-                      className="flex items-center justify-between rounded-xl bg-black/30 border border-emerald-500/20 px-3 py-1.5 text-xs"
-                    >
-                      <span className="text-emerald-100 font-semibold">
-                        {item.name}
-                        {item.count && item.count > 1 ? ` ×${item.count}` : ''}
-                      </span>
-                      <span className="font-mono-num font-bold text-amber-300">+{item.faan}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* La/Kick Settlement Events */}
-            {gameState.handOver.laEvents.length > 0 && (
-              <div className="rounded-xl bg-amber-500/10 border border-amber-400/25 px-3 py-2 text-xs text-amber-200 flex flex-wrap gap-2">
-                <Flame className="w-4 h-4 shrink-0 text-amber-400" />
-                <span>{gameState.handOver.laEvents.join(' ｜ ')}</span>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={onOpenReplay}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 font-bold text-xs hover:bg-emerald-500/30 cursor-pointer"
-              >
-                <History className="w-4 h-4" />
-                查看本局牌譜覆盤
-              </button>
-              {canCutLa && (
-                <button
-                  type="button"
-                  onClick={() => handleNextHand(true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-500/25 border border-rose-400/50 text-rose-200 font-bold text-xs hover:bg-rose-500/35 cursor-pointer"
-                >
-                  <Scissors className="w-4 h-4" />
-                  三口斬拉並開下一局
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => handleNextHand(false)}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 text-slate-950 font-black text-xs shadow-lg hover:brightness-110 cursor-pointer"
-              >
-                <Play className="w-4 h-4" />
-                開始下一局
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
-      {/* RIGHT SIDEBAR: Live AI Strategy Coach */}
-      <div className="xl:col-span-4 space-y-3">
-        {coachEnabled ? (
+      {/* RIGHT HUD SIDEBAR: Live AI Strategy Coach (hidden completely when user toggles full-screen blind play) */}
+      {coachEnabled && (
+        <div className="xl:col-span-4 space-y-3">
           <CoachPanel
             report={discardReport}
             callReport={callReport}
             onHighlightTile={setHoveredCoachTile}
           />
-        ) : (
-          <div className="rounded-2xl border border-emerald-500/25 bg-[#0a1d18]/90 p-5 text-center space-y-2.5">
-            <Sparkles className="w-7 h-7 mx-auto text-amber-300" />
-            <h4 className="text-sm font-bold text-white">盲打實戰測試中</h4>
-            <p className="text-xs text-emerald-200/70 leading-relaxed">
-              AI 教練已隱藏即時提示，但仍在背景記錄你的每一手切牌與鳴牌決策。完局後可立即進入「牌譜覆盤」檢視每手 EV 損失與失誤診斷！
-            </p>
-            <div className="pt-2 font-mono-num text-xs text-emerald-300">
-              本局已記錄 {gameState.decisionHistory.length} 手決策
+          {!discardReport && !callReport && (
+            <div className="rounded-2xl border border-emerald-500/20 bg-[#0a1d18]/80 p-4 text-xs text-emerald-200/70 flex items-center gap-2.5">
+              <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>等待他家出牌中… 輪到你的回合時，AI 教練會即時計算牌效、番數期望值與攻守危險度。</span>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };
