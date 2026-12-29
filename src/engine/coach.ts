@@ -131,6 +131,7 @@ export interface CallEvaluation {
   option: CallOption;
   netEv: number;
   shantenAfter: number;
+  bestShapeAfter?: HandShapeType;
   ukeireAfter: number;
   expectedFaanAfter: number;
   instantCashBonus: number;
@@ -244,16 +245,19 @@ export function estimateExpectedWinFaan(
     patterns.push(`門清自摸潛力(${f('men_qing_zi_mo')})`);
   }
 
-  // Special hand trajectories
+  // Special hand trajectories (scaled sharply by shanten so distant 4-shanten special shapes don't inflate EV!)
   if (bestShape === 'ligu') {
-    faan += f('li_gu_li_gu') * 0.85;
-    patterns.push(`嚦咕嚦咕(${f('li_gu_li_gu')})`);
+    const mult = shanten <= 1 ? 0.85 : shanten === 2 ? 0.58 : shanten === 3 ? 0.24 : 0.08;
+    faan += f('li_gu_li_gu') * mult;
+    if (shanten <= 2) patterns.push(`嚦咕嚦咕(${f('li_gu_li_gu')})`);
   } else if (bestShape === 'shiliubuda') {
-    faan += f('shi_liu_bu_da') * 0.85;
-    patterns.push(`十六不搭(${f('shi_liu_bu_da')})`);
+    const mult = shanten <= 1 ? 0.85 : shanten === 2 ? 0.5 : shanten === 3 ? 0.18 : 0.05;
+    faan += f('shi_liu_bu_da') * mult;
+    if (shanten <= 2) patterns.push(`十六不搭(${f('shi_liu_bu_da')})`);
   } else if (bestShape === 'shisanyao') {
-    faan += f('shi_san_yao') * 0.85;
-    patterns.push(`十三么(${f('shi_san_yao')})`);
+    const mult = shanten <= 1 ? 0.85 : shanten === 2 ? 0.5 : shanten === 3 ? 0.18 : 0.05;
+    faan += f('shi_san_yao') * mult;
+    if (shanten <= 2) patterns.push(`十三么(${f('shi_san_yao')})`);
   }
 
   // Suit distribution -> 清一色 (80) / 混一色 (30) / 缺一門 (5)
@@ -596,10 +600,18 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
     const normUke = Math.min(1.35, uke.totalRemaining / ukeScale);
     const norm2nd = uke.shanten >= 1 && uke.shanten <= 3 ? Math.min(1.2, secondOrder / 36) : 0;
     const shapeQuality = computeShapeQualityBonus(after16, ctx.seatWind, ctx.roundWind);
+    // Rigid special shapes (十六不搭 / 十三么) at shanten >= 3 require exact missing honors/terminals and rarely complete
+    const rigidSpecialPenalty =
+      (uke.bestShape === 'shiliubuda' || uke.bestShape === 'shisanyao') && uke.shanten >= 3
+        ? uke.shanten >= 4
+          ? 2.4
+          : 1.4
+        : 0;
 
     const offenseEv =
       winProb * expectedFaan * style.attack +
-      Math.max(0, 6 - uke.shanten) * 3.2 +
+      Math.max(0, 6 - uke.shanten) * 3.2 -
+      rigidSpecialPenalty +
       normUke * (uke.shanten <= 1 ? 3.8 : 2.6) +
       norm2nd * 1.1 +
       shapeQuality +
@@ -826,6 +838,7 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
           option: opt,
           netEv: best.netEv,
           shantenAfter: best.shanten,
+          bestShapeAfter: best.bestShape,
           ukeireAfter: best.ukeireCount,
           expectedFaanAfter: best.expectedWinFaan,
           instantCashBonus: 0,
@@ -851,10 +864,17 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
       const normUke = Math.min(1.35, uke.totalRemaining / ukeScale);
       const norm2nd = uke.shanten >= 1 && uke.shanten <= 3 ? Math.min(1.2, secondOrder / 36) : 0;
       const shapeQuality = computeShapeQualityBonus(ctx.concealed, ctx.seatWind, ctx.roundWind);
+      const rigidSpecialPenalty =
+        (uke.bestShape === 'shiliubuda' || uke.bestShape === 'shisanyao') && uke.shanten >= 3
+          ? uke.shanten >= 4
+            ? 2.4
+            : 1.4
+          : 0;
       const netEv = Number(
         (
           winProb * expectedFaan * style.attack +
-          Math.max(0, 6 - uke.shanten) * 3.2 +
+          Math.max(0, 6 - uke.shanten) * 3.2 -
+          rigidSpecialPenalty +
           normUke * (uke.shanten <= 1 ? 3.8 : 2.6) +
           norm2nd * 1.1 +
           shapeQuality
@@ -864,6 +884,7 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
         option: opt,
         netEv,
         shantenAfter: uke.shanten,
+        bestShapeAfter: uke.bestShape,
         ukeireAfter: uke.totalRemaining,
         expectedFaanAfter: expectedFaan,
         instantCashBonus: 0,
@@ -944,19 +965,32 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
         declaredMelds: nextMelds,
       });
       const best = subReport.bestDiscard;
-      // Penalty for breaking 門前清 (losing 門清自摸 8番 & defensive flexibility),
-      // especially costly if calling early without even reaching Tenpai!
+      // Penalty for breaking 門前清 (losing 門清自摸 8番 & defensive flexibility).
+      // Value-honor pungs (三元牌 / 正圈風 / 正位風) lock in immediate guaranteed faan (+2..+3) and speed,
+      // so they carry a much smaller opening penalty than a 0-faan chow breaking a clean 平胡 hand!
       const wasConcealed = ctx.declaredMelds.every((m) => !m.open);
+      const isValueHonorPung =
+        opt.kind === 'pung' &&
+        (isDragonTile(opt.tile) ||
+          opt.tile === ctx.roundWind ||
+          opt.tile === seatWindTile(ctx.seatWind));
       const openInfoPenalty = !wasConcealed
         ? 0.5
         : best.shanten === 0
-          ? 1.6
-          : 3.8 + (ctx.wallRemaining >= 45 ? 1.8 : 0);
+          ? isValueHonorPung
+            ? 0.6
+            : 1.5
+          : isValueHonorPung
+            ? 1.1
+            : best.shanten >= 3
+              ? 2.2 + (ctx.wallRemaining >= 45 ? 0.9 : 0)
+              : 3.8 + (ctx.wallRemaining >= 45 ? 1.8 : 0);
       const netEv = Number((best.netEv - openInfoPenalty).toFixed(2));
       results.push({
         option: opt,
         netEv,
         shantenAfter: best.shanten,
+        bestShapeAfter: best.bestShape,
         ukeireAfter: best.ukeireCount,
         expectedFaanAfter: best.expectedWinFaan,
         instantCashBonus: 0,
@@ -964,7 +998,9 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
         reasonZh:
           best.shanten === 0
             ? `${opt.labelZh}後切 ${TILE_SHORT_ZH[best.tile]} 立即聽牌（${best.ukeireCount} 枚，預期 ${Math.round(best.expectedWinFaan)} 分）`
-            : `${opt.labelZh}後推進至 ${best.shanten} 向聽（切 ${TILE_SHORT_ZH[best.tile]}，${best.ukeireCount} 枚進張）`,
+            : isValueHonorPung
+              ? `${opt.labelZh}鎖定役牌番數並大幅加速，切 ${TILE_SHORT_ZH[best.tile]}（${best.shanten} 向聽，${best.ukeireCount} 枚進張）`
+              : `${opt.labelZh}後推進至 ${best.shanten} 向聽（切 ${TILE_SHORT_ZH[best.tile]}，${best.ukeireCount} 枚進張）`,
       });
     } else {
       // Kong draws a replacement tile before discarding -> evaluate current reduced hand + draw value + instant cash!
@@ -997,6 +1033,7 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
         option: opt,
         netEv,
         shantenAfter: uke.shanten,
+        bestShapeAfter: uke.bestShape,
         ukeireAfter: uke.totalRemaining,
         expectedFaanAfter: Number((expectedFaan + (uke.shanten >= 1 ? kongExtraFaan : 0)).toFixed(1)),
         instantCashBonus,

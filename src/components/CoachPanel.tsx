@@ -92,7 +92,17 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                 <div>
                   <span className="font-bold mr-1.5">{idx === 0 ? '★ ' : ''}{opt.option.labelZh}</span>
                   <span className="text-[11px] opacity-80">
-                    ({opt.shantenAfter === 0 ? '聽牌' : `${opt.shantenAfter}向聽`} · {opt.ukeireAfter}張)
+                    (
+                    {opt.bestShapeAfter && opt.bestShapeAfter !== 'standard'
+                      ? `${
+                          opt.bestShapeAfter === 'ligu'
+                            ? '嚦咕'
+                            : opt.bestShapeAfter === 'shiliubuda'
+                              ? '十六不搭'
+                              : '十三么'
+                        } `
+                      : ''}
+                    {opt.shantenAfter === 0 ? '聽牌' : `${opt.shantenAfter}向聽`} · {opt.ukeireAfter}張)
                   </span>
                   {opt.instantCashBonus > 0 && (
                     <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-400/25 text-amber-300 font-bold text-[10px]">
@@ -212,6 +222,15 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-xs font-bold text-white">
+                            {cand.bestShape !== 'standard'
+                              ? `${
+                                  cand.bestShape === 'ligu'
+                                    ? '嚦咕 '
+                                    : cand.bestShape === 'shiliubuda'
+                                      ? '十六不搭 '
+                                      : '十三么 '
+                                }`
+                              : ''}
                             {cand.shanten === 0 ? '聽牌' : `${cand.shanten}向聽`}
                           </span>
                           <span className="text-[11px] font-mono-num text-emerald-300">

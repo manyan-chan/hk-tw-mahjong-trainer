@@ -1092,4 +1092,43 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
     expect(next.players[1].score).toBe(-60);
     expect(next.players.reduce((s, p) => s + p.score, 0)).toBe(0);
   });
+
+  it('recommends ponging round-wind East on slow hand instead of chasing 4-shanten 十六不搭', () => {
+    // Exact screenshot scenario: 49m 15679p 15568s 1156z (standard 5-shanten, 十六不搭 4-shanten / 20 tiles)
+    // Round wind = east (正圈東 +2番), Seat wind = north (3), wallRemaining = 71
+    const hand16 = parseHandNotation('49m 15679p 15568s 1156z');
+    const vis = countsFromIds([...hand16, 'east', 'suo-1', 'tong-2']);
+    const report = analyzeCallOptions(
+      {
+        heroSeat: 0,
+        seatWind: 3,
+        roundWind: 'east',
+        isDealer: false,
+        dealerStreak: 0,
+        concealed: hand16,
+        declaredMelds: [],
+        revealedFlowers: [],
+        declaredTing: false,
+        opponents: [
+          { seat: 1, name: '下家', melds: [], discards: ['tong-2'], declaredTing: false, tingDiscardIndex: -1, flowerCount: 4, isDealer: true, dealerStreak: 0 },
+          { seat: 2, name: '對家', melds: [], discards: ['suo-1'], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+          { seat: 3, name: '上家', melds: [], discards: ['east'], declaredTing: false, tingDiscardIndex: -1, flowerCount: 2, isDealer: false, dealerStreak: 0 },
+        ],
+        laDebts: [],
+        wallRemaining: 71,
+        totalTableDiscards: 3,
+        visibleCounts: vis,
+        config: DEFAULT_RULES_CONFIG,
+        botStyle: 'balanced',
+      },
+      [
+        { kind: 'pass', labelZh: '過水', tile: 'east' },
+        { kind: 'pung', labelZh: '碰 東', tile: 'east' },
+      ],
+    );
+    expect(report.bestOption.option.kind).toBe('pung');
+    const passOpt = report.options.find((o) => o.option.kind === 'pass')!;
+    expect(passOpt.bestShapeAfter).toBe('shiliubuda');
+    expect(report.bestOption.netEv).toBeGreaterThan(passOpt.netEv + 1.5);
+  });
 });
