@@ -141,7 +141,7 @@ export const FAAN_CATALOG: readonly FaanRuleDef[] = [
   // === 組合(般高) ===
   { id: 'yi_ban_gao', name: '一般高', category: '組合(般高)', defaultFaan: 5, description: '同色同數字順子兩組（例如兩組345萬）' },
   { id: 'shuang_ban_gao', name: '雙般高', category: '組合(般高)', defaultFaan: 15, description: '兩對不同之同色同數字順子（例如兩組123萬+兩組678筒）' },
-  { id: 'da_ban_gao', name: '大般高', category: '組合(般高)', defaultFaan: 20, description: '同色同數字順子三組（三連同順）' },
+  { id: 'da_ban_gao', name: '大般高', category: '組合(般高)', defaultFaan: 30, description: '同色同數字順子三組（三連同順）' },
   { id: 'chao_ban_gao', name: '超般高', category: '組合(般高)', defaultFaan: 100, description: '同色同數字順子四組（四連同順）' },
 
   // === 現金獎 ===
