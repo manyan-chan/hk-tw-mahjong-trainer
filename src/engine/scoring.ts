@@ -329,7 +329,12 @@ function scoreLigu(
   const hasHonors = allTiles.some(isHonorTile);
   const suits = getSuitsInTiles(allTiles);
 
-  addItem(items, 'li_gu_li_gu', '嚦咕嚦咕*', f('li_gu_li_gu'));
+  // 八面聽嚦咕嚦咕* (60番): 聽牌時為全八對子（含1~3組四張同牌作兩對，聽8/6/4/2面），胡張正好成刻子 (winningTile === tripletTile)
+  if (ctx.winningTile === decomp.tripletTile) {
+    addItem(items, 'li_gu_li_gu_ba_fei', '八面聽嚦咕嚦咕*', f('li_gu_li_gu_ba_fei'));
+  } else {
+    addItem(items, 'li_gu_li_gu', '嚦咕嚦咕*', f('li_gu_li_gu'));
+  }
 
   // Note 10: 嚦咕嚦咕不計將眼; 可加計明/暗四歸一 (Note 1: 除嚦咕嚦咕外，相同組合只計一次 -> 嚦咕可計多個四歸一!)
   if (decomp.fourOfAKinds.length > 0) {

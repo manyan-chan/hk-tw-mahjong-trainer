@@ -87,8 +87,8 @@ describe('Exact HK-TW PNG Scoring Sheet Verification', () => {
     expect(mqzm?.faan).toBe(8);
   });
 
-  it('scores * special hands (嚦咕嚦咕 / 十六不搭 / 十三么) self-draw as +1 only (not 8)', () => {
-    // 嚦咕嚦咕 (17 tiles: 4+4+4+3+2=17) with 22p pair (NO 將眼 per Note 10!) and 4 copies of 1m (暗四歸一 10!)
+  it('scores * special hands (嚦咕嚦咕 40 / 八面聽嚦咕 60 incl. quad-6-way / 十六不搭 / 十三么) self-draw as +1 only (not 8)', () => {
+    // 1. 1 quad (1111m) + 6 pairs -> winning on suo-6 completes triplet (6-way multi-pair wait) => 八面聽嚦咕 60 + 暗四歸一 10!
     const liguHand = parseHandNotation('1111m 3355m 2244p 666s 55z');
     const res = scoreWinningHand({
       concealed: liguHand,
@@ -103,11 +103,43 @@ describe('Exact HK-TW PNG Scoring Sheet Verification', () => {
     });
     expect(res.valid).toBe(true);
     expect(res.isSpecialStarredHand).toBe(true);
-    expect(res.items.find((i) => i.id === 'li_gu_li_gu')?.faan).toBe(40);
+    expect(res.items.find((i) => i.id === 'li_gu_li_gu_ba_fei')?.faan).toBe(60);
+    expect(res.items.find((i) => i.id === 'li_gu_li_gu')).toBeUndefined();
     expect(res.items.find((i) => i.id === 'men_qing_zi_mo')).toBeUndefined();
     expect(res.items.find((i) => i.id === 'zi_mo')?.faan).toBe(1);
     expect(res.items.find((i) => i.id === 'jiang_yan')).toBeUndefined();
     expect(res.items.find((i) => i.id === 'si_gui_yi_an')?.faan).toBe(10);
+
+    // 2. Same hand winning on wan-3 (單吊 1-way wait while 666s was already a triplet) => standard 嚦咕 40!
+    const resSingle = scoreWinningHand({
+      concealed: liguHand,
+      declaredMelds: [],
+      winningTile: 'wan-3',
+      selfDraw: true,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: false,
+      dealerStreak: 0,
+      revealedFlowers: ['summer'],
+    });
+    expect(resSingle.items.find((i) => i.id === 'li_gu_li_gu')?.faan).toBe(40);
+    expect(resSingle.items.find((i) => i.id === 'li_gu_li_gu_ba_fei')).toBeUndefined();
+
+    // 3. Pure 8-way 嚦咕 (screenshot hand: 111m 3355m 4477p 447788s, win on 1m) => 八面聽嚦咕 60!
+    const eightWayHand = parseHandNotation('1113355m 4477p 447788s');
+    const res8 = scoreWinningHand({
+      concealed: eightWayHand,
+      declaredMelds: [],
+      winningTile: 'wan-1',
+      selfDraw: true,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: true,
+      dealerStreak: 0,
+      revealedFlowers: [],
+    });
+    expect(res8.items.find((i) => i.id === 'li_gu_li_gu_ba_fei')?.faan).toBe(60);
+    expect(res8.totalFaan).toBe(67); // 60 + 無字花 5 + 莊家 1 + 自摸 1
   });
 
   it('scores 十六不搭 40 + 雜龍(暗10) per Note 2', () => {
