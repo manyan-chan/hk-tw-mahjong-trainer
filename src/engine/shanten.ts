@@ -414,12 +414,17 @@ export function computeUkeire(
     }
   }
 
+  // P1-4: Pure 5th-copy kara-tenpai (e.g. holding all 4 copies of its only wait) is NOT tenpai
+  const effectiveShanten = base.shanten === 0 && improvingTiles.length === 0 ? 1 : base.shanten;
+  // Count only live improving tile types (remaining > 0)
+  const liveDistinctTypes = improvingTiles.filter((u) => u.remaining > 0).length;
+
   return {
-    shanten: base.shanten,
+    shanten: effectiveShanten,
     bestShape: base.bestShape,
     improvingTiles,
     totalRemaining,
-    distinctTypes: improvingTiles.length,
+    distinctTypes: liveDistinctTypes,
   };
 }
 
@@ -451,21 +456,20 @@ export function computeSecondOrderQuality(
     counts[drawIdx]!++;
     visibleCounts[drawIdx]!++;
 
-    // Find best discard after drawing draw.tile
+    // Find best discard after drawing draw.tile (supports standard + special hand shapes)
     let bestNextUke = 0;
     for (let d = 0; d < 34; d++) {
       if (counts[d] === 0) continue;
       counts[d]!--;
-      const shAfter = standardShanten16(counts, openMelds);
+      const shAfter = computeShanten(counts, openMelds).shanten;
       if (shAfter === ukeire.shanten - 1) {
-        // Count remaining improving tiles quickly for standard shape
         let nextRem = 0;
         for (let k = 0; k < 34; k++) {
           if (counts[k]! >= 4) continue;
           const remK = Math.max(0, 4 - visibleCounts[k]!);
           if (remK === 0) continue;
           counts[k]!++;
-          if (standardShanten16(counts, openMelds) < shAfter) nextRem += remK;
+          if (computeShanten(counts, openMelds).shanten < shAfter) nextRem += remK;
           counts[k]!--;
         }
         if (nextRem > bestNextUke) bestNextUke = nextRem;

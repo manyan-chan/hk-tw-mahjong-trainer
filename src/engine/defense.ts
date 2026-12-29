@@ -348,7 +348,7 @@ export function evaluateTileSafety(
     tile,
     dangerScore,
     dealInProb,
-    expectedDealInLoss: Number(totalExpectedLoss.toFixed(2)),
+    expectedDealInLoss: Number(totalExpectedLoss.toFixed(3)),
     safetyTags,
     dangerReasons: [...new Set(dangerReasons)],
     perOpponentDanger,

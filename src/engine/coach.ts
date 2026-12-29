@@ -34,6 +34,7 @@ import {
   computeSecondOrderQuality,
   computeShanten,
   computeUkeire,
+  standardShanten16,
   type HandShapeType,
   type UkeireTile,
 } from './shanten';
@@ -172,7 +173,8 @@ export function estimateExpectedWinFaan(
     const seenPatterns = new Set<string>();
 
     for (const u of ukeireTiles) {
-      const weight = Math.max(0.25, u.remaining);
+      if (u.remaining <= 0) continue;
+      const weight = u.remaining;
       const testHand = [...concealed16, u.tile];
       const selfRes = scoreWinningHand({
         concealed: testHand,
@@ -214,7 +216,7 @@ export function estimateExpectedWinFaan(
     }
 
     return {
-      expectedFaan: totalW > 0 ? weightedSum / totalW : config.baseFaan + 8,
+      expectedFaan: totalW > 0 ? weightedSum / totalW : 0,
       patterns: [...seenPatterns].slice(0, 4),
     };
   }
@@ -273,14 +275,46 @@ export function estimateExpectedWinFaan(
   const totalTileCount = allTiles.length; // Kong-safe (16 tiles normally, 17+ with kongs)
   const offTopSuitCount = totalTileCount - topSuit.count - honorCount;
 
-  if (offTopSuitCount <= 3 && honorCount === 0) {
-    const mult = offTopSuitCount === 0 ? 0.92 : offTopSuitCount === 1 ? 0.72 : offTopSuitCount === 2 ? 0.45 : 0.22;
-    faan += f('qing_yi_se') * mult;
-    if (mult >= 0.45) patterns.push(`清一色路線(${f('qing_yi_se')})`);
-  } else if (offTopSuitCount <= 3 && honorCount > 0) {
-    const mult = offTopSuitCount === 0 ? 0.92 : offTopSuitCount === 1 ? 0.74 : offTopSuitCount === 2 ? 0.46 : 0.24;
-    faan += f('hun_yi_se') * mult;
-    if (mult >= 0.45) patterns.push(`混一色路線(${f('hun_yi_se')})`);
+  // Check whether declared melds already forbid a flush in topSuit
+  const hasOffTopSuitMeld = ctx.declaredMelds.some((m) =>
+    m.tiles.some((t) => {
+      const ps = parseSuited(t);
+      return ps !== null && ps.suit !== topSuit.suit;
+    }),
+  );
+  const hasHonorMeld = ctx.declaredMelds.some((m) => m.tiles.some(isHonorTile));
+
+  // Gate non-pure flush heuristic by flush-route shanten (P1-10) so scattered hands don't chase phantom flushes
+  const computeFlushShantenScale = (includeHonors: boolean): number => {
+    if (offTopSuitCount === 0) return 1.0;
+    const suitIdx = topSuit.suit === 'wan' ? 0 : topSuit.suit === 'tong' ? 1 : 2;
+    const flushCounts = new Uint8Array(34);
+    for (let r = 0; r < 9; r++) {
+      flushCounts[suitIdx * 9 + r] = counts[suitIdx * 9 + r]!;
+    }
+    if (includeHonors) {
+      for (let i = 27; i < 34; i++) flushCounts[i] = counts[i]!;
+    }
+    const flushSh = standardShanten16(flushCounts, ctx.declaredMelds.length);
+    if (flushSh <= 2) return 1.0;
+    if (flushSh === 3) return 0.45;
+    return 0;
+  };
+
+  if (!hasOffTopSuitMeld && !hasHonorMeld && offTopSuitCount <= 3 && honorCount === 0) {
+    const baseMult = offTopSuitCount === 0 ? 0.92 : offTopSuitCount === 1 ? 0.72 : offTopSuitCount === 2 ? 0.45 : 0.22;
+    const mult = baseMult * computeFlushShantenScale(false);
+    if (mult > 0) {
+      faan += f('qing_yi_se') * mult;
+      if (mult >= 0.45) patterns.push(`清一色路線(${f('qing_yi_se')})`);
+    }
+  } else if (!hasOffTopSuitMeld && offTopSuitCount <= 3 && honorCount > 0) {
+    const baseMult = offTopSuitCount === 0 ? 0.92 : offTopSuitCount === 1 ? 0.74 : offTopSuitCount === 2 ? 0.46 : 0.24;
+    const mult = baseMult * computeFlushShantenScale(true);
+    if (mult > 0) {
+      faan += f('hun_yi_se') * mult;
+      if (mult >= 0.45) patterns.push(`混一色路線(${f('hun_yi_se')})`);
+    }
   } else if (thirdSuit.count <= 1 && honorCount === 0) {
     faan += (f('que_yi_men') + f('wu_zi')) * (thirdSuit.count === 0 ? 0.88 : 0.45);
     if (thirdSuit.count === 0) patterns.push(`缺一門(${f('que_yi_men')})`);
@@ -620,9 +654,24 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
     });
   }
 
-  candidates.sort((a, b) => b.netEv - a.netEv);
+  candidates.sort((a, b) => {
+    if (Math.abs(b.netEv - a.netEv) >= 0.005) return b.netEv - a.netEv;
+    if (a.safety.expectedDealInLoss !== b.safety.expectedDealInLoss) {
+      return a.safety.expectedDealInLoss - b.safety.expectedDealInLoss;
+    }
+    if (a.safety.dealInProb !== b.safety.dealInProb) {
+      return a.safety.dealInProb - b.safety.dealInProb;
+    }
+    if (a.shanten !== b.shanten) return a.shanten - b.shanten;
+    return b.ukeireCount - a.ukeireCount;
+  });
   const bestDiscard = candidates[0]!;
-  const safestDiscard = [...candidates].sort((a, b) => a.safety.expectedDealInLoss - b.safety.expectedDealInLoss)[0]!;
+  const safestDiscard = [...candidates].sort((a, b) => {
+    if (a.safety.expectedDealInLoss !== b.safety.expectedDealInLoss) {
+      return a.safety.expectedDealInLoss - b.safety.expectedDealInLoss;
+    }
+    return a.safety.dealInProb - b.safety.dealInProb;
+  })[0]!;
   const mostEfficientDiscard = [...candidates].sort((a, b) => {
     if (a.shanten !== b.shanten) return a.shanten - b.shanten;
     if (b.ukeireCount !== a.ukeireCount) return b.ukeireCount - a.ukeireCount;
@@ -635,7 +684,8 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
   let stanceSummaryZh = '牌效與安全兼顧，優先最大化進張與番數期望值。';
 
   const bestShanten = mostEfficientDiscard.shanten;
-  if (bestShanten === 0 && (maxThreat < 0.75 || bestDiscard.expectedWinFaan >= 22)) {
+  const hasLiveTenpai = bestShanten === 0 && mostEfficientDiscard.ukeireCount > 0;
+  if (hasLiveTenpai && (maxThreat < 0.75 || bestDiscard.expectedWinFaan >= 22)) {
     stance = 'all_in_attack';
     stanceLabelZh = '全攻對日';
     stanceSummaryZh = `已達聽牌且打點充足（約 ${Math.round(bestDiscard.expectedWinFaan)} 分期望），優先爭取自摸收三家或食胡。`;
@@ -686,7 +736,11 @@ export function evaluateTingDecision(
   threats: readonly OpponentThreatRead[],
 ): TingRecommendation {
   const config = ctx.config ?? DEFAULT_RULES_CONFIG;
-  const tingBonus = getFaanValue('ting_pai', config);
+  const isTianDiEligible =
+    ctx.totalTableDiscards <= 3 &&
+    ctx.declaredMelds.length === 0 &&
+    ctx.opponents.every((o) => o.melds.length === 0 && o.discards.length <= 1);
+  const tingBonus = isTianDiEligible ? getFaanValue('tian_di_ting', config) : getFaanValue('ting_pai', config);
   const yiFaBonus = getFaanValue('yi_fa', config);
   const waits = findWinningWaits(concealed16, ctx.declaredMelds);
   const waitCopiesRemaining = ukeireTiles.reduce((s, u) => s + u.remaining, 0);
@@ -718,17 +772,25 @@ export function evaluateTingDecision(
   // Risk of locking hand when opponents are threatening (cannot fold dangerous draws!)
   const maxThreat = Math.max(0, ...threats.map((t) => t.threatScore));
   const maxLoss = Math.max(10, ...threats.map((t) => t.estimatedFaan + t.laMultiplierImpact));
-  const lockRiskPenalty = maxThreat * 0.22 * maxLoss * (ctx.wallRemaining > 20 ? 1.1 : 0.7);
+  const lockRiskScale = isTianDiEligible ? 0.4 : 1.0;
+  const lockRiskPenalty = maxThreat * 0.22 * maxLoss * (ctx.wallRemaining > 20 ? 1.1 : 0.7) * lockRiskScale;
 
-  // Flexibility bonus of staying silent if hand has few waits (<= 3 remaining) or can upgrade to 清一色/對對胡
-  const badWaitPenalty = waitCopiesRemaining <= 3 ? 4.5 : 0;
+  // Flexibility bonus of staying silent if hand has very narrow waits with plenty of wall left to upgrade
+  const badWaitPenalty = isTianDiEligible
+    ? 0
+    : waitCopiesRemaining <= 2 && ctx.wallRemaining > 28
+      ? 2.5
+      : waitCopiesRemaining === 3 && ctx.wallRemaining > 36
+        ? 1.0
+        : 0;
 
   const tingEv = Number((winProbTing * avgFaanWithTing - lockRiskPenalty).toFixed(2));
   const silentEv = Number((winProbSilent * avgFaanSilent + badWaitPenalty).toFixed(2));
   const shouldTing = tingEv > silentEv;
 
+  const tingLabel = isTianDiEligible ? `天/地聽 (+${tingBonus}番)` : `報聽 (+${tingBonus}番)`;
   const reasonZh = shouldTing
-    ? `剩餘 ${waitCopiesRemaining} 枚好形聽張，報聽多賺 ${tingBonus} 番（自摸更收三家），期望值 +${(tingEv - silentEv).toFixed(1)} 優於默聽。`
+    ? `剩餘 ${waitCopiesRemaining} 枚聽張，宣告${tingLabel}（自摸更收三家），期望值 +${(tingEv - silentEv).toFixed(1)} 優於默聽。`
     : waitCopiesRemaining <= 3
       ? `聽張僅餘 ${waitCopiesRemaining} 枚偏窄，鎖死手牌風險大，建議默聽保留轉張或棄和彈性。`
       : `對手攻勢威脅較大，宣告報聽將無法轉張棄和，建議默聽保持攻守主動權。`;
@@ -752,9 +814,27 @@ export function evaluateTingDecision(
 export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOption[]): CallAdviceReport {
   const config = ctx.config ?? DEFAULT_RULES_CONFIG;
   const results: CallEvaluation[] = [];
+  const isSelfTurn = options.some((o) => o.kind === 'an_kong' || o.kind === 'add_kong');
 
   for (const opt of options) {
     if (opt.kind === 'pass') {
+      if (isSelfTurn) {
+        // P1-5: For self-turn an_kong / add_kong, ctx.concealed has 3n+2 tiles (17-tile equivalent),
+        // so evaluate the pass baseline by choosing the best discard via analyzeDiscardOptions!
+        const best = analyzeDiscardOptions(ctx).bestDiscard;
+        results.push({
+          option: opt,
+          netEv: best.netEv,
+          shantenAfter: best.shanten,
+          ukeireAfter: best.ukeireCount,
+          expectedFaanAfter: best.expectedWinFaan,
+          instantCashBonus: 0,
+          bestDiscardAfter: best.tile,
+          reasonZh: `不開槓改切 ${TILE_SHORT_ZH[best.tile]}，維持 ${best.shanten === 0 ? '聽牌' : `${best.shanten} 向聽`}（${best.ukeireCount} 枚）`,
+        });
+        continue;
+      }
+
       // Evaluate current 16-tile hand with the exact same calibrated offenseEv scale as discard analysis!
       const uke = computeUkeire(ctx.concealed, ctx.declaredMelds.length, ctx.visibleCounts);
       const secondOrder = computeSecondOrderQuality(ctx.concealed, ctx.declaredMelds.length, ctx.visibleCounts, uke);
@@ -898,13 +978,15 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
       );
       const winProb = estimateWinProbability(uke.shanten, uke.totalRemaining, Math.max(0, ctx.wallRemaining - 1));
       const kongExtraFaan = opt.kind === 'an_kong' ? getFaanValue('an_gang', config) : getFaanValue('ming_gang', config);
+      // When shanten === 0, scoreWinningHand inside estimateExpectedWinFaan ALREADY scores an_gang / ming_gang!
+      const extraHeuristicFaan = uke.shanten >= 1 ? kongExtraFaan * 1.5 : 0;
       const style = STYLE_MODIFIERS[ctx.botStyle ?? 'balanced'];
       const ukeScale = [16, 32, 50, 68, 85, 100][Math.min(5, Math.max(0, uke.shanten))]!;
       const normUke = Math.min(1.35, uke.totalRemaining / ukeScale);
       const shapeQuality = computeShapeQualityBonus(nextConcealed, ctx.seatWind, ctx.roundWind);
       const netEv = Number(
         (
-          winProb * (expectedFaan + kongExtraFaan * 1.5) * style.attack +
+          winProb * (expectedFaan + extraHeuristicFaan) * style.attack +
           instantCashBonus * 0.85 + // guaranteed cash bonus is huge!
           Math.max(0, 6 - uke.shanten) * 3.2 +
           normUke * (uke.shanten <= 1 ? 3.8 : 2.6) +
@@ -916,7 +998,7 @@ export function analyzeCallOptions(ctx: CoachContext, options: readonly CallOpti
         netEv,
         shantenAfter: uke.shanten,
         ukeireAfter: uke.totalRemaining,
-        expectedFaanAfter: expectedFaan + kongExtraFaan,
+        expectedFaanAfter: Number((expectedFaan + (uke.shanten >= 1 ? kongExtraFaan : 0)).toFixed(1)),
         instantCashBonus,
         reasonZh:
           instantCashBonus > 0

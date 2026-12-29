@@ -271,7 +271,7 @@ export function getCuratedDrills(config: RulesConfig = DEFAULT_RULES_CONFIG): Dr
       category: 'defense',
       title: '連二莊報聽 + 被拉兩口 (42分) · 生死棄和！',
       difficulty: '大師',
-      situationZh: '下家連二莊（+5番）已宣告報聽，而且你正被下家拉兩口（累計42分，一旦出沖將翻1.5倍變63+今局番數！）。你手牌仍處3向聽爛牌，剛摸入危險生張 5筒。該打哪一張現物安全棄和？',
+      situationZh: '下家連二莊（+5番）已宣告報聽，而且你正被下家拉兩口（累計42分，一旦出沖將翻1.5倍變63+今局番數！）。你手牌仍處多向聽爛牌（5向聽），剛摸入危險生張 5筒。該打哪一張現物安全棄和？',
       keyLessonZh: '港式台牌最致命的輸法就是在「被拉數 + 爛牌多向聽」時硬打生張中張（如5筒/6萬）。優先尋找下家牌河「現物」（如 1萬 / 9萬 / 東 / 北 / 9索）100% 避銃！',
       context: ctx,
       solution: analyzeDiscardOptions(ctx),
@@ -280,7 +280,7 @@ export function getCuratedDrills(config: RulesConfig = DEFAULT_RULES_CONFIG): Dr
 
   // === DRILL 5: 攻守棄和 — 對家三副筒子落地疑似清一色 ===
   {
-    const hand17 = sortTileIds(parseHandNotation('23478m 3456s 56p 88m 11p 4p 7s'));
+    const hand17 = sortTileIds(parseHandNotation('2344679m 1145p 345689s'));
     const opps: OpponentPublicView[] = [
       {
         seat: 1,
@@ -344,8 +344,8 @@ export function getCuratedDrills(config: RulesConfig = DEFAULT_RULES_CONFIG): Dr
       category: 'defense',
       title: '清一色80番警戒 · 切莫亂衝染手花色！',
       difficulty: '高手',
-      situationZh: '對家已落地三副筒子，牌河全數狂切萬子、索子與字牌，極大機率已聽「清一色 (80番)」！你手牌剛摸到 4筒，看似拆筒子搭子能加快，但切生張中張筒子風險極高。如何兜牌避開筒子？',
-      keyLessonZh: '面對疑似清一色（80番）三副落地對手，任何生張同花色中張（4筒/5筒/6筒）都屬於核彈級放銃牌！應優先扣住筒子，改切萬子/索子安全張兜牌。',
+      situationZh: '對家已落地三副筒子，牌河全數狂切萬子、索子與字牌，極大機率已聽「清一色 (80番)」！你手牌尚處 2 向聽且剛摸入 4筒，切生張中張筒子風險極高。如何兜牌避開筒子？',
+      keyLessonZh: '面對疑似清一色（80番）三副落地對手，任何生張同花色中張（4筒/5筒）都屬於核彈級放銃牌！應優先扣住筒子，改切對家現物萬子/索子安全張兜牌。',
       context: ctx,
       solution: analyzeDiscardOptions(ctx),
     });
@@ -383,7 +383,7 @@ export function getCuratedDrills(config: RulesConfig = DEFAULT_RULES_CONFIG): Dr
       category: 'call_ting',
       title: '暗槓現金獎 (5×3=15分) 與不破門清之抉擇',
       difficulty: '進階',
-      situationZh: '你剛自摸第四張「紅中」，手牌已是一向聽門清！根據你的港式台牌表：暗槓既不破門前清（仍享門清自摸8番），胡牌額外+2番，且補牌成功即時向三家各收5番現金獎（共+15分）！該開暗槓嗎？',
+      situationZh: '你剛自摸第四張「紅中」，手牌已達門清聽牌（聽 7索）！根據你的港式台牌表：暗槓既不破門前清（仍享門清自摸8番），胡牌額外+2番，且補牌成功即時向三家各收5番現金獎（共+15分）！該開暗槓嗎？',
       keyLessonZh: '在港式台牌有「暗槓現金獎 每家5番」且「暗槓不破門清」的規則下，只要不破壞順子結構且牌牆仍有牌可補，開暗槓幾乎是壓倒性的正 EV 印鈔機！',
       incomingTile: 'red',
       fromOpponentName: '自家摸牌',
@@ -612,6 +612,9 @@ export function generateRandomDrill(
   const laAmount = isDefense ? 20 + Math.floor(rng() * 30) : 0;
   const laStreak = isDefense ? (rng() < 0.45 ? 2 : 1) : 0;
 
+  const dealerSeat = (isDefense ? 1 : Math.floor(rng() * 4)) as 0 | 1 | 2 | 3;
+  const seatWind = (((0 - dealerSeat) + 4) % 4) as 0 | 1 | 2 | 3;
+
   const opps: OpponentPublicView[] = [
     {
       seat: 1,
@@ -621,8 +624,8 @@ export function generateRandomDrill(
       declaredTing: isDefense,
       tingDiscardIndex: isDefense ? 7 : -1,
       flowerCount: 1 + Math.floor(rng() * 2),
-      isDealer: isDefense,
-      dealerStreak: opp1Streak,
+      isDealer: dealerSeat === 1,
+      dealerStreak: dealerSeat === 1 ? opp1Streak : 0,
     },
     {
       seat: 2,
@@ -632,7 +635,7 @@ export function generateRandomDrill(
       declaredTing: false,
       tingDiscardIndex: -1,
       flowerCount: Math.floor(rng() * 2),
-      isDealer: false,
+      isDealer: dealerSeat === 2,
       dealerStreak: 0,
     },
     {
@@ -643,13 +646,12 @@ export function generateRandomDrill(
       declaredTing: false,
       tingDiscardIndex: -1,
       flowerCount: Math.floor(rng() * 2),
-      isDealer: !isDefense && rng() < 0.3,
+      isDealer: dealerSeat === 3,
       dealerStreak: 0,
     },
   ];
 
   const laDebts: LaDebt[] = isDefense && laAmount > 0 ? [{ debtor: 0, creditor: 1, amount: laAmount, streakCount: laStreak }] : [];
-  const seatWind = Math.floor(rng() * 4) as 0 | 1 | 2 | 3;
   const roundWind: WindId = rng() > 0.5 ? 'east' : 'south';
   const flowerPool: BonusTileId[] = ['spring', 'summer', 'autumn', 'winter', 'plum', 'orchid', 'chrysanthemum', 'bamboo'];
   const flowerCount = rng() < 0.4 ? 0 : 1 + Math.floor(rng() * 2);
@@ -660,7 +662,7 @@ export function generateRandomDrill(
     heroSeat: 0,
     seatWind,
     roundWind,
-    isDealer: !isDefense && seatWind === 0,
+    isDealer: dealerSeat === 0,
     dealerStreak: 0,
     concealed: hand17,
     declaredMelds: [],
@@ -709,7 +711,7 @@ function generateRandomCallDrill(config: RulesConfig, seed: number): CallDrillSc
   const possibleCalls: { tile: StandardTileId; opts: CallOption[]; from: string }[] = [];
   const seen = new Set<StandardTileId>();
 
-  for (const t of remainingDeck.slice(0, 30)) {
+  for (const t of remainingDeck) {
     if (seen.has(t)) continue;
     seen.add(t);
     const tIdx = tileToIndex(t);
@@ -742,37 +744,55 @@ function generateRandomCallDrill(config: RulesConfig, seed: number): CallDrillSc
     }
   }
 
+  const hand16Final = [...hand16];
+  const deckPool = [...remainingDeck];
+
   if (possibleCalls.length > 0) {
     const pick = possibleCalls[Math.floor(rng() * possibleCalls.length)]!;
     incoming = pick.tile;
     fromOpponentName = pick.from;
     options.push({ kind: 'pass', labelZh: '過水（保持門前清）', tile: incoming }, ...pick.opts);
   } else {
-    // Guaranteed fallback: pair up first tile
-    incoming = hand16[0]!;
+    // Guaranteed physical-deck-safe fallback: ensure a genuine pair in hand16Final + 3rd copy from deckPool
+    const pairTile = hand16Final.find((t) => deckPool.filter((d) => d === t).length >= 2) ?? deckPool[0]!;
+    const idxInDeck1 = deckPool.indexOf(pairTile);
+    if (idxInDeck1 >= 0 && hand16Final.filter((t) => t === pairTile).length < 2) {
+      const replaceIdx = hand16Final.findIndex((t) => t !== pairTile);
+      if (replaceIdx >= 0) {
+        const swappedOut = hand16Final[replaceIdx]!;
+        hand16Final[replaceIdx] = deckPool.splice(idxInDeck1, 1)[0]!;
+        deckPool.push(swappedOut);
+      }
+    }
+    incoming = pairTile;
+    fromOpponentName = '對家打出';
     options.push(
       { kind: 'pass', labelZh: '過水（保持門前清）', tile: incoming },
       { kind: 'pung', labelZh: `碰 ${TILE_SHORT_ZH[incoming]}`, tile: incoming },
     );
   }
 
-  const deckPool = [...remainingDeck];
+  const sortedHand16 = sortTileIds(hand16Final);
   const incIdx = deckPool.indexOf(incoming);
   if (incIdx >= 0) deckPool.splice(incIdx, 1);
 
+  const isDealer = rng() < 0.25;
+  const dealerSeat = (isDealer ? 0 : 1 + Math.floor(rng() * 3)) as 0 | 1 | 2 | 3;
+  const seatWind = (((0 - dealerSeat) + 4) % 4) as 0 | 1 | 2 | 3;
+
   const opps: OpponentPublicView[] = [
-    { seat: 1, name: '下家', melds: [], discards: deckPool.splice(0, 5), declaredTing: false, tingDiscardIndex: -1, flowerCount: 1, isDealer: false, dealerStreak: 0 },
-    { seat: 2, name: '對家', melds: [], discards: deckPool.splice(0, 5), declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
-    { seat: 3, name: '上家', melds: [], discards: deckPool.splice(0, 5), declaredTing: false, tingDiscardIndex: -1, flowerCount: 1, isDealer: false, dealerStreak: 0 },
+    { seat: 1, name: '下家', melds: [], discards: deckPool.splice(0, 5), declaredTing: false, tingDiscardIndex: -1, flowerCount: 1, isDealer: dealerSeat === 1, dealerStreak: 0 },
+    { seat: 2, name: '對家', melds: [], discards: deckPool.splice(0, 5), declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: dealerSeat === 2, dealerStreak: 0 },
+    { seat: 3, name: '上家', melds: [], discards: deckPool.splice(0, 5), declaredTing: false, tingDiscardIndex: -1, flowerCount: 1, isDealer: dealerSeat === 3, dealerStreak: 0 },
   ];
   const wallRemaining = 26 + Math.floor(rng() * 34);
   const ctx: CoachContext = {
     heroSeat: 0,
-    seatWind: Math.floor(rng() * 4) as 0 | 1 | 2 | 3,
+    seatWind,
     roundWind: rng() > 0.5 ? 'east' : 'south',
-    isDealer: rng() < 0.25,
+    isDealer,
     dealerStreak: 0,
-    concealed: hand16,
+    concealed: sortedHand16,
     declaredMelds: [],
     revealedFlowers: rng() < 0.5 ? [] : ['spring'],
     declaredTing: false,
@@ -780,7 +800,7 @@ function generateRandomCallDrill(config: RulesConfig, seed: number): CallDrillSc
     laDebts: [],
     wallRemaining,
     totalTableDiscards: 68 - wallRemaining,
-    visibleCounts: makeVisibleCounts(hand16, [], opps, [incoming]),
+    visibleCounts: makeVisibleCounts(sortedHand16, [], opps, [incoming]),
     config,
     botStyle: 'balanced',
   };

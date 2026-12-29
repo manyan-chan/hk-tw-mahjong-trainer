@@ -221,7 +221,12 @@ export const TableView: React.FC<TableViewProps> = ({
 
   const handleDiscardClick = (tile: StandardTileId) => {
     if (!isHumanTurn) return;
-    if (tile === human.lastClaimForbiddenDiscard) return;
+    if (
+      human.lastClaimForbiddenDiscards.includes(tile) &&
+      human.concealed.some((t) => !human.lastClaimForbiddenDiscards.includes(t))
+    ) {
+      return;
+    }
     if (human.declaredTing && gameState.lastDrawnTile && tile !== gameState.lastDrawnTile) return;
     if (tingMode && !tingCandidates.includes(tile)) return;
 
@@ -277,6 +282,11 @@ export const TableView: React.FC<TableViewProps> = ({
     const meta = AVATAR_META[p.seat];
     const heroOwesThem = gameState.laDebts.find((d) => d.debtor === 0 && d.creditor === p.seat);
     const theyOweHero = gameState.laDebts.find((d) => d.debtor === p.seat && d.creditor === 0);
+    const pendingLaNet = gameState.laDebts.reduce(
+      (sum, d) => sum + (d.creditor === p.seat ? d.amount : d.debtor === p.seat ? -d.amount : 0),
+      0,
+    );
+    const netInclLa = p.score + pendingLaNet;
 
     return (
       <div
@@ -315,10 +325,20 @@ export const TableView: React.FC<TableViewProps> = ({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-1.5 mt-0.5">
+          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
             <span className={`font-mono-num text-[11px] font-bold ${p.score >= 0 ? 'text-emerald-300' : 'text-rose-400'}`}>
               {p.score >= 0 ? `+${p.score}` : p.score}
             </span>
+            {pendingLaNet !== 0 && (
+              <span
+                className={`font-mono-num text-[9px] font-bold px-1 rounded bg-white/10 ${
+                  netInclLa >= 0 ? 'text-amber-200' : 'text-rose-300'
+                }`}
+                title="已結算分數 + 未結算拉數淨值"
+              >
+                含拉{netInclLa >= 0 ? `+${netInclLa}` : netInclLa}
+              </span>
+            )}
             {heroOwesThem && (
               <span className="px-1 rounded bg-rose-500/30 border border-rose-400/50 text-rose-200 text-[9px] font-bold">
                 被拉{heroOwesThem.streakCount}({heroOwesThem.amount})
@@ -805,9 +825,12 @@ export const TableView: React.FC<TableViewProps> = ({
                   {heroTilesWithDraw.main.map((tile, i) => {
                     const evInfo = coachEnabled ? evalByTile.get(tile) : undefined;
                     const isTingAllowed = !tingMode || tingCandidates.includes(tile);
+                    const isForbidden =
+                      human.lastClaimForbiddenDiscards.includes(tile) &&
+                      human.concealed.some((t) => !human.lastClaimForbiddenDiscards.includes(t));
                     const isDisabled =
                       !isHumanTurn ||
-                      tile === human.lastClaimForbiddenDiscard ||
+                      isForbidden ||
                       (human.declaredTing && Boolean(heroTilesWithDraw.drawn)) ||
                       !isTingAllowed;
 

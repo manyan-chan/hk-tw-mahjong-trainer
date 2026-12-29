@@ -202,6 +202,8 @@ function scoreTimingAndStates(
   }
 
   // 門前清 / 自摸 / 門清自摸 (User confirmed: 門清自摸 = 8; * special hands = 自摸 +1 only!)
+  // Note: * starred special hands (嚦咕/十六不搭/十三么) are inherently concealed-only so they do not add 門前清(+3) on ron;
+  // 坎坎胡 (120番) already subsumes 對對胡+五暗刻+門清自摸 so suppressMenQing intentionally omits 門前清/自摸.
   if (!ctx.tianHu && !suppressMenQing) {
     if (isStarred) {
       if (ctx.selfDraw) {
@@ -270,6 +272,27 @@ function applyJiHuYaHuCheck(items: FaanLineItem[], ctx: WinContext, config: Rule
   return items;
 }
 
+type WinningTileAssignment =
+  | { target: 'pair' }
+  | { target: 'meld'; meldIndex: number };
+
+function enumerateWinningTileAssignments(
+  decomp: StandardDecomposition,
+  winningTile: StandardTileId,
+): WinningTileAssignment[] {
+  const out: WinningTileAssignment[] = [];
+  if (decomp.pair === winningTile) {
+    out.push({ target: 'pair' });
+  }
+  for (let i = 0; i < decomp.concealedMelds.length; i++) {
+    if (decomp.concealedMelds[i]!.tiles.includes(winningTile)) {
+      out.push({ target: 'meld', meldIndex: i });
+    }
+  }
+  if (out.length === 0) out.push({ target: 'pair' });
+  return out;
+}
+
 function scoreSingleDecomposition(
   decomp: HandDecomposition,
   ctx: WinContext,
@@ -279,7 +302,17 @@ function scoreSingleDecomposition(
   if (decomp.kind === 'ligu') return scoreLigu(decomp, ctx, waits, config);
   if (decomp.kind === 'shiliubuda') return scoreShiliubuda(decomp, ctx, waits, config);
   if (decomp.kind === 'shisanyao') return scoreShisanyao(decomp, ctx, waits, config);
-  return scoreStandard(decomp, ctx, waits, config);
+
+  // Evaluate every legal assignment of winningTile (pair or each concealed meld containing it) and pick best (高點法)
+  const assignments = enumerateWinningTileAssignments(decomp, ctx.winningTile);
+  let best: ScoreResult | null = null;
+  for (const assignment of assignments) {
+    const res = scoreStandard(decomp, ctx, waits, config, assignment);
+    if (!best || res.totalFaan > best.totalFaan) {
+      best = res;
+    }
+  }
+  return best!;
 }
 
 function scoreLigu(
@@ -393,6 +426,8 @@ function scoreShisanyao(
   addItem(items, 'shi_san_yao', '十三么*', f('shi_san_yao'));
 
   // Note 9: 十三么可加計混帶么 / 全帶么 / 明暗四歸一
+  // In 16-tile 十三么 (13 unique orphans + 1 pair + 1 extra meld), a chow can contribute at most 1 copy of any tile
+  // (max 3 total), so count === 4 is uniquely achieved by an extra pung of a terminal/honor + its 1 orphan copy.
   const extraTiles = decomp.extraMeld.tiles;
   if (extraTiles.some(isTerminalOrHonor)) {
     // All 13 tiles are already terminals/honors, and extra meld contains terminal/honor -> 混帶么!
@@ -423,6 +458,7 @@ function scoreStandard(
   ctx: WinContext,
   waits: StandardTileId[],
   config: RulesConfig,
+  winAssignment: WinningTileAssignment,
 ): ScoreResult {
   const f = (id: string) => getFaanValue(id, config);
   let items: FaanLineItem[] = [];
@@ -441,19 +477,19 @@ function scoreStandard(
   const mingKongs = ctx.declaredMelds.filter((m) => m.kind === 'ming_kong' || m.kind === 'add_kong');
   const anKongs = ctx.declaredMelds.filter((m) => m.kind === 'an_kong');
 
-  // Identify which concealed meld (or pair) was completed by winningTile on discard
-  const winningWaitInfo = classifyWaitForDecomposition(decomp, ctx.winningTile, waits, ctx.selfDraw);
+  // Identify exact concealed meld (if any) completed by discard under this winningTile assignment
+  const claimedConcealedMeld: Meld | null =
+    !ctx.selfDraw && winAssignment.target === 'meld'
+      ? (decomp.concealedMelds[winAssignment.meldIndex] ?? null)
+      : null;
 
-  // Count true concealed triplets (暗刻): concealed pungs + an_kongs (excluding a pung completed on discard!)
+  const winningWaitInfo = classifyWaitForDecomposition(decomp, ctx.winningTile, waits, winAssignment);
+
+  // Count true concealed triplets (暗刻): concealed pungs + an_kongs (excluding ONLY the assigned discard-completed pung!)
   let concealedTripletCount = anKongs.length;
-  let completedPungByDiscardUsed = false;
   for (const m of decomp.concealedMelds) {
-    if (m.kind === 'pung') {
-      if (!ctx.selfDraw && !completedPungByDiscardUsed && m.tiles[0] === ctx.winningTile && !winningWaitInfo.wonOnPair) {
-        completedPungByDiscardUsed = true;
-      } else {
-        concealedTripletCount++;
-      }
+    if (m.kind === 'pung' && m !== claimedConcealedMeld) {
+      concealedTripletCount++;
     }
   }
 
@@ -617,9 +653,9 @@ function scoreStandard(
     }
   }
 
-  // 全帶X / 滿庭芳
+  // 全帶X / 滿庭芳 (skip x=1 and x=9 because all-1 / all-9 hands are already scored as 全帶么 / 全么九; Note 1)
   if (!hasHonors) {
-    for (let x = 1; x <= 9; x++) {
+    for (let x = 2; x <= 8; x++) {
       const pairP = parseSuited(decomp.pair);
       if (!pairP || pairP.rank !== x) continue;
       const allHaveX = allMelds.every((m) => m.tiles.some((t) => parseSuited(t)?.rank === x));
@@ -631,7 +667,7 @@ function scoreStandard(
   }
 
   // === 10. 組合(順子): 清龍 / 雜龍 / 同順 / 相逢 ===
-  scoreSequencePatterns(items, chows, ctx.winningTile, ctx.selfDraw, config);
+  scoreSequencePatterns(items, chows, claimedConcealedMeld, config);
 
   // === 11. 組合(般高) ===
   scoreBanGaoPatterns(items, chows, config);
@@ -643,7 +679,7 @@ function scoreStandard(
   scoreLaoShaoPattern(items, allMelds, config);
 
   // === 13. 組合(四歸) ===
-  scoreSiGuiPatterns(items, allMelds, decomp.pair, ctx.winningTile, ctx.selfDraw, config);
+  scoreSiGuiPatterns(items, allMelds, decomp.pair, claimedConcealedMeld, winningWaitInfo.wonOnPair, ctx.selfDraw, config);
 
   // === 14. 胡牌狀態 & 時態 ===
   scoreTimingAndStates(items, ctx, config, false, isConcealed, isKanKanHu);
@@ -668,19 +704,23 @@ function classifyWaitForDecomposition(
   decomp: StandardDecomposition,
   winningTile: StandardTileId,
   waits: StandardTileId[],
-  _selfDraw: boolean,
+  winAssignment: WinningTileAssignment,
 ): { type: 'du_du' | 'jia_du' | 'dui_peng' | 'normal'; wonOnPair: boolean } {
-  const wonOnPair = decomp.pair === winningTile;
+  const wonOnPair = winAssignment.target === 'pair';
 
-  // Check if winningTile can be viewed as single-wait (單釣 / 卡窿 / 邊張) inside this decomposition
+  if (waits.length === 1) {
+    return { type: 'du_du', wonOnPair };
+  }
+
+  // Check if the assigned winning target forms a single-wait shape (單釣 / 卡窿 / 邊張) or 對碰
   let hasSingleShape = wonOnPair;
   let wonOnConcealedPung = false;
 
-  for (const m of decomp.concealedMelds) {
-    if (m.kind === 'pung' && m.tiles[0] === winningTile) {
+  if (winAssignment.target === 'meld') {
+    const m = decomp.concealedMelds[winAssignment.meldIndex];
+    if (m?.kind === 'pung' && m.tiles[0] === winningTile) {
       wonOnConcealedPung = true;
-    }
-    if (m.kind === 'chow' && m.tiles.includes(winningTile)) {
+    } else if (m?.kind === 'chow' && m.tiles.includes(winningTile)) {
       const idx = m.tiles.indexOf(winningTile);
       const r0 = parseSuited(m.tiles[0]!)?.rank ?? 0;
       // Middle of chow (卡窿) or 3 of 123 (邊張) or 7 of 789 (邊張)
@@ -688,10 +728,6 @@ function classifyWaitForDecomposition(
         hasSingleShape = true;
       }
     }
-  }
-
-  if (waits.length === 1) {
-    return { type: 'du_du', wonOnPair };
   }
 
   if (hasSingleShape) {
@@ -706,20 +742,14 @@ function classifyWaitForDecomposition(
   return { type: 'normal', wonOnPair };
 }
 
-function isMeldDark(m: Meld, winningTile: StandardTileId, selfDraw: boolean, claimedSet: { used: boolean }): boolean {
-  if (m.open) return false;
-  if (!selfDraw && !claimedSet.used && m.tiles.includes(winningTile)) {
-    claimedSet.used = true;
-    return false;
-  }
-  return true;
+function isMeldDark(m: Meld, claimedConcealedMeld: Meld | null): boolean {
+  return !m.open && m !== claimedConcealedMeld;
 }
 
 function scoreSequencePatterns(
   items: FaanLineItem[],
   chows: readonly Meld[],
-  winningTile: StandardTileId,
-  selfDraw: boolean,
+  claimedConcealedMeld: Meld | null,
   config: RulesConfig,
 ) {
   if (chows.length < 2) return;
@@ -732,17 +762,15 @@ function scoreSequencePatterns(
 
   // 清龍 (same suit 1-4-7) & 雜龍 (3 different suits 1-4-7) — Note 1: count at most once (highest)
   let bestDragon: { id: string; name: string; faan: number } | null = null;
-  const qingLongSuits = new Set<string>();
   for (const suit of ['wan', 'tong', 'suo'] as const) {
     const c1 = chowInfo.filter((c) => c.suit === suit && c.start === 1);
     const c4 = chowInfo.filter((c) => c.suit === suit && c.start === 4);
     const c7 = chowInfo.filter((c) => c.suit === suit && c.start === 7);
     if (c1.length > 0 && c4.length > 0 && c7.length > 0) {
-      qingLongSuits.add(suit);
       const dark =
-        c1.some((c) => isMeldDark(c.meld, winningTile, selfDraw, { used: false })) &&
-        c4.some((c) => isMeldDark(c.meld, winningTile, selfDraw, { used: false })) &&
-        c7.some((c) => isMeldDark(c.meld, winningTile, selfDraw, { used: false }));
+        c1.some((c) => isMeldDark(c.meld, claimedConcealedMeld)) &&
+        c4.some((c) => isMeldDark(c.meld, claimedConcealedMeld)) &&
+        c7.some((c) => isMeldDark(c.meld, claimedConcealedMeld));
       const cand = dark
         ? { id: 'qing_long_an', name: '清龍(暗)', faan: f('qing_long_an') }
         : { id: 'qing_long_ming', name: '清龍(明)', faan: f('qing_long_ming') };
@@ -762,9 +790,9 @@ function scoreSequencePatterns(
       const c7 = chowInfo.filter((c) => c.suit === s7 && c.start === 7);
       if (c1.length > 0 && c4.length > 0 && c7.length > 0) {
         const dark =
-          c1.some((c) => !c.meld.open && (selfDraw || !c.meld.tiles.includes(winningTile))) &&
-          c4.some((c) => !c.meld.open && (selfDraw || !c.meld.tiles.includes(winningTile))) &&
-          c7.some((c) => !c.meld.open && (selfDraw || !c.meld.tiles.includes(winningTile)));
+          c1.some((c) => isMeldDark(c.meld, claimedConcealedMeld)) &&
+          c4.some((c) => isMeldDark(c.meld, claimedConcealedMeld)) &&
+          c7.some((c) => isMeldDark(c.meld, claimedConcealedMeld));
         const cand = dark
           ? { id: 'za_long_an', name: '雜龍(暗)', faan: f('za_long_an') }
           : { id: 'za_long_ming', name: '雜龍(明)', faan: f('za_long_ming') };
@@ -790,7 +818,7 @@ function scoreSequencePatterns(
       cand = { id: 'si_tong_shun', name: '四同順', faan: f('si_tong_shun') };
     } else if (distinctSuits.size === 3) {
       const allDark = (['wan', 'tong', 'suo'] as const).every((s) =>
-        group.some((g) => g.suit === s && !g.meld.open && (selfDraw || !g.meld.tiles.includes(winningTile))),
+        group.some((g) => g.suit === s && isMeldDark(g.meld, claimedConcealedMeld)),
       );
       cand = allDark
         ? { id: 'san_xiang_feng_an', name: '三相逢(暗)', faan: f('san_xiang_feng_an') }
@@ -959,7 +987,8 @@ function scoreSiGuiPatterns(
   items: FaanLineItem[],
   allMelds: readonly Meld[],
   pair: StandardTileId,
-  winningTile: StandardTileId,
+  claimedConcealedMeld: Meld | null,
+  wonOnPair: boolean,
   selfDraw: boolean,
   config: RulesConfig,
 ) {
@@ -978,9 +1007,8 @@ function scoreSiGuiPatterns(
     const tId = indexToStandardTile(i);
     const containingMelds = nonKongMelds.filter((m) => m.tiles.includes(tId));
     const hasPair = pair === tId;
-    const allDark = containingMelds.every(
-      (m) => !m.open && (selfDraw || !m.tiles.includes(winningTile)),
-    );
+    const pairOpenedByRon = hasPair && !selfDraw && wonOnPair && pair === tId;
+    const allDark = !pairOpenedByRon && containingMelds.every((m) => isMeldDark(m, claimedConcealedMeld));
 
     let cand: { id: string; name: string; faan: number } | null = null;
     if (containingMelds.length === 4 && !hasPair) {

@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   analyzeCallOptions,
   analyzeDiscardOptions,
+  estimateExpectedWinFaan,
+  evaluateTingDecision,
 } from '../coach';
 import { generateRandomDrill, getCuratedDrills, type DrillScenario } from '../drills';
 import {
   createNewHand,
   executeDiscard,
   executeSelfDrawHu,
+  executeSelfKong,
   resolveHumanClaim,
   stepBotTurn,
   canSeatSelfDrawHu,
@@ -19,7 +22,7 @@ import {
 } from '../handDecomposer';
 import { DEFAULT_RULES_CONFIG } from '../rulesConfig';
 import { scoreWinningHand, settleHandWithLa } from '../scoring';
-import { computeShanten, computeUkeire } from '../shanten';
+import { computeSecondOrderQuality, computeShanten, computeUkeire } from '../shanten';
 import { countsFromIds, parseHandNotation, type StandardTileId } from '../tiles';
 
 describe('16-Tile Hand Decomposition & Waits', () => {
@@ -732,5 +735,361 @@ describe('Full 4-Player Headless Simulation (No Dead Wall)', () => {
       expect(scoreSum).toBe(0);
       prev = state;
     }
+  });
+});
+
+describe('Audit Regression Tests (P0 / P1 / P2)', () => {
+  it('P0-1: 搶槓 continues to remaining seats after human passes', () => {
+    const state = createNewHand({ seed: 42 });
+    state.activeSeat = 3;
+    state.phase = 'await_discard';
+    // Seat 3 has open pung 5m + holds 4th 5m to add-kong
+    state.players[3].melds = [{ kind: 'pung', tiles: ['wan-5', 'wan-5', 'wan-5'], open: true }];
+    state.players[3].concealed = parseHandNotation('5m 123p 456p 789s 123s 99s');
+    // Seat 0 (human) waits on 5m
+    state.players[0].melds = [];
+    state.players[0].concealed = parseHandNotation('34m 123p 456p 789s 123s 22m');
+    // Seat 1 (bot) ALSO waits on 5m
+    state.players[1].melds = [];
+    state.players[1].concealed = parseHandNotation('46m 123p 456p 789s 123s 88p');
+
+    const afterAddKong = executeSelfKong(state, 3, 'add_kong', 'wan-5');
+    expect(afterAddKong.phase).toBe('await_claim');
+    expect(afterAddKong.pendingClaim?.isQiangGang).toBe(true);
+    expect(afterAddKong.pendingClaim?.robQueue).toEqual([1, 2]);
+
+    // Human passes -> Seat 1 MUST rob the kong!
+    const afterPass = resolveHumanClaim(afterAddKong, 'pass');
+    expect(afterPass.phase).toBe('hand_over');
+    expect(afterPass.handOver?.outcome).toBe('win');
+    expect(afterPass.handOver?.winner).toBe(1);
+    expect(afterPass.handOver?.scoreResult?.items.some((i) => i.id === 'qiang_gang')).toBe(true);
+  });
+
+  it('P0-2: 過水 after Ting blocks Ron but keeps self-draw Hu legal', () => {
+    const state = createNewHand({ seed: 43 });
+    state.activeSeat = 0;
+    state.phase = 'await_discard';
+    state.lastDrawSource = 'wall';
+    state.lastDrawnTile = 'wan-5';
+    state.players[0].declaredTing = true;
+    state.players[0].permanentlyPassedAfterTing = true;
+    state.players[0].melds = [];
+    state.players[0].concealed = parseHandNotation('345m 123p 456p 789s 123s 22m');
+
+    expect(canSeatSelfDrawHu(state, 0)).toBe(true);
+    const won = executeSelfDrawHu(state, 0);
+    expect(won.phase).toBe('hand_over');
+    expect(won.handOver?.winner).toBe(0);
+    expect(won.handOver?.discarder).toBeNull();
+  });
+
+  it('P0-3: executeDiscard(declareTing=true) rejects non-tenpai hand', () => {
+    const state = createNewHand({ seed: 44 });
+    state.activeSeat = 0;
+    state.phase = 'await_discard';
+    state.players[0].melds = [];
+    state.players[0].concealed = parseHandNotation('13579m 2468p 1357s 1234z');
+
+    const next = executeDiscard(state, 0, 'east', true);
+    expect(next.players[0].declaredTing).toBe(false);
+    expect(next.players[0].concealed.length).toBe(17);
+  });
+
+  it('P0-4 & P0-5: bot Hu overrides human pung when human declines Hu, and no self-draw after pung claim', () => {
+    // P0-5: Seat 2 discards 5m; BOTH Seat 0 (human) and Seat 3 (bot) can Hu, and Seat 0 can pung
+    const s1 = createNewHand({ seed: 45 });
+    s1.activeSeat = 2;
+    s1.phase = 'await_discard';
+    s1.players[2].melds = [];
+    s1.players[2].concealed = parseHandNotation('5m 123p 456p 789s 123s 147z 99p').slice(0, 17);
+    s1.players[0].melds = [];
+    s1.players[0].concealed = parseHandNotation('55m 123p 456p 789s 123s 88p');
+    s1.players[3].melds = [];
+    s1.players[3].concealed = parseHandNotation('34m 123p 456p 789s 123s 22p');
+
+    const afterDisc = executeDiscard(s1, 2, 'wan-5', false);
+    expect(afterDisc.phase).toBe('await_claim');
+    expect(afterDisc.pendingClaim?.canHu).toBe(true);
+    expect(afterDisc.pendingClaim?.canPung).toBe(true);
+
+    // Human picks pung instead of Hu -> bot Seat 3 MUST win by Hu!
+    const afterPung = resolveHumanClaim(afterDisc, 'pung');
+    expect(afterPung.phase).toBe('hand_over');
+    expect(afterPung.handOver?.winner).toBe(3);
+
+    // P0-4: Same scenario but no bot can Hu -> human picks pung, now holds complete hand, MUST NOT be able to self-draw Hu!
+    const s2 = createNewHand({ seed: 46 });
+    s2.activeSeat = 2;
+    s2.phase = 'await_discard';
+    s2.players[2].melds = [];
+    s2.players[2].concealed = parseHandNotation('5m 123p 456p 789s 123s 147z 99p').slice(0, 17);
+    s2.players[0].melds = [];
+    s2.players[0].concealed = parseHandNotation('55m 123p 456p 789s 123s 88p');
+    s2.players[1].concealed = parseHandNotation('13579m 2468p 1357s 123z');
+    s2.players[3].concealed = parseHandNotation('13579m 2468p 1357s 234z');
+
+    const afterDisc2 = executeDiscard(s2, 2, 'wan-5', false);
+    const afterPung2 = resolveHumanClaim(afterDisc2, 'pung');
+    expect(afterPung2.phase).toBe('await_discard');
+    expect(afterPung2.activeSeat).toBe(0);
+    expect(afterPung2.lastDrawSource).toBeNull();
+    expect(canSeatSelfDrawHu(afterPung2, 0)).toBe(false);
+    expect(executeSelfDrawHu(afterPung2, 0)).toBe(afterPung2);
+  });
+
+  it('P0-6: 食替 forbids both claimed tile and opposite end of chow (e.g. chow 3m with 45m forbids 3m and 6m)', () => {
+    const s = createNewHand({ seed: 47 });
+    s.activeSeat = 3;
+    s.phase = 'await_discard';
+    s.players[3].melds = [];
+    s.players[3].concealed = parseHandNotation('3m 13579p 2468s 1234567z').slice(0, 17);
+    s.players[0].melds = [];
+    s.players[0].concealed = parseHandNotation('3456m 13579p 2468s 123z');
+    s.players[1].concealed = parseHandNotation('13579m 2468p 1357s 123z');
+    s.players[2].concealed = parseHandNotation('13579m 2468p 1357s 234z');
+
+    const afterDisc = executeDiscard(s, 3, 'wan-3', false);
+    const afterChow = resolveHumanClaim(afterDisc, 'chow', ['wan-3', 'wan-4', 'wan-5']);
+    expect(afterChow.players[0].lastClaimForbiddenDiscards).toContain('wan-3');
+    expect(afterChow.players[0].lastClaimForbiddenDiscards).toContain('wan-6');
+    // Attempting to discard 6m must be rejected!
+    expect(executeDiscard(afterChow, 0, 'wan-6', false)).toBe(afterChow);
+    // Discarding another tile is allowed
+    const afterValid = executeDiscard(afterChow, 0, 'east', false);
+    expect(afterValid).not.toBe(afterChow);
+  });
+
+  it('P0-7 & Note 6: deferred flower win (七搶一/八仙過海), deal-in voids cash, empty transfers, and failed 暗槓 replacement gives no cash', () => {
+    // Case A: 八仙過海 deferred until replacement + safe discard, transfers empty, zero-sum
+    const sA = createNewHand({ seed: 48 });
+    sA.activeSeat = 3;
+    sA.phase = 'await_discard';
+    sA.players[0].flowers = ['spring', 'summer', 'autumn', 'winter', 'plum', 'orchid', 'chrysanthemum'];
+    sA.players[0].paidPlantsYiTaiHua = false;
+    sA.players[0].paidSeasonsYiTaiHua = true;
+    sA.players[0].melds = [];
+    sA.players[0].concealed = parseHandNotation('13579m 2468p 1357s 123z');
+    sA.players[1].concealed = parseHandNotation('13579m 2468p 1357s 123z');
+    sA.players[2].concealed = parseHandNotation('13579m 2468p 1357s 234z');
+    sA.players[3].concealed = parseHandNotation('9s 13579m 2468p 135s 1234z').slice(0, 17);
+    sA.wall = [
+      { uid: 'bamboo#900', id: 'bamboo' },
+      { uid: 'white#901', id: 'white' },
+    ];
+    // Seat 3 discards -> Seat 0 draws bamboo (8th flower) -> replaces with white -> pendingFlowerWin active!
+    const afterDraw = executeDiscard(sA, 3, 'suo-9', false);
+    expect(afterDraw.phase).toBe('await_discard');
+    expect(afterDraw.activeSeat).toBe(0);
+    expect(afterDraw.pendingFlowerWin?.kind).toBe('ba_xian_guo_hai');
+    // Seat 0 safely discards white -> hand ends with flower_win, transfers empty!
+    const afterSafeDisc = executeDiscard(afterDraw, 0, 'white', false);
+    expect(afterSafeDisc.phase).toBe('hand_over');
+    expect(afterSafeDisc.handOver?.outcome).toBe('flower_win');
+    expect(afterSafeDisc.handOver?.transfers).toEqual([]);
+    expect(afterSafeDisc.players.reduce((s, p) => s + p.score, 0)).toBe(0);
+
+    // Case B: 七搶一 discard deals into opponent -> voids flower cash bonus!
+    const sB = createNewHand({ seed: 49 });
+    sB.activeSeat = 3;
+    sB.phase = 'await_discard';
+    sB.players[0].flowers = ['spring', 'summer', 'autumn', 'winter', 'plum', 'orchid'];
+    sB.players[0].paidSeasonsYiTaiHua = true;
+    sB.players[1].flowers = ['bamboo'];
+    sB.players[0].concealed = parseHandNotation('13579m 2468p 1357s 123z');
+    sB.players[1].concealed = parseHandNotation('13579m 2468p 1357s 123z');
+    sB.players[2].melds = [];
+    sB.players[2].concealed = parseHandNotation('34m 123p 456p 789s 123s 88p'); // waits on 2m/5m
+    sB.players[3].concealed = parseHandNotation('9s 13579m 2468p 135s 1234z').slice(0, 17);
+    sB.wall = [
+      { uid: 'chrysanthemum#902', id: 'chrysanthemum' },
+      { uid: 'wan-5#903', id: 'wan-5' },
+    ];
+    const sB2 = executeDiscard(sB, 3, 'suo-9', false);
+    expect(sB2.pendingFlowerWin?.kind).toBe('qi_qiang_yi');
+    const scoreBefore = sB2.players[1].score;
+    // Seat 0 discards wan-5 -> deals into Seat 2!
+    const sB3 = executeDiscard(sB2, 0, 'wan-5', false);
+    expect(sB3.phase).toBe('hand_over');
+    expect(sB3.handOver?.outcome).toBe('win');
+    expect(sB3.handOver?.winner).toBe(2);
+    // Seat 1 did NOT pay 七搶一 cash (only paid 一台花 earlier before deal-in)
+    expect(sB3.players[1].score).toBe(scoreBefore);
+
+    // Case C (Note 6): 暗槓 when last wall tile is a flower -> replacement fails, NO 暗槓 cash!
+    const sC = createNewHand({ seed: 50 });
+    sC.activeSeat = 0;
+    sC.phase = 'await_discard';
+    sC.players[0].melds = [];
+    sC.players[0].concealed = parseHandNotation('5555z 123m 456p 789s 234m 88p');
+    sC.wall = [{ uid: 'spring#904', id: 'spring' }];
+    const beforeScore = sC.players[0].score;
+    const afterKong = executeSelfKong(sC, 0, 'an_kong', 'red');
+    expect(afterKong.phase).toBe('hand_over');
+    expect(afterKong.handOver?.outcome).toBe('draw');
+    expect(afterKong.players[0].score).toBe(beforeScore);
+  });
+
+  it('P1-1, P1-2, P1-3: winning-tile assignment for 暗刻/清龍暗 and 全帶么 vs 全帶X', () => {
+    // P1-1: 3333m 45m 111p 555s 999s 77p, ron on 3m -> 3m completes 345m chow, giving 四暗刻(30)!
+    const h1 = parseHandNotation('333345m 11177p 555999s');
+    const r1 = scoreWinningHand({
+      concealed: h1,
+      declaredMelds: [],
+      winningTile: 'wan-3',
+      selfDraw: false,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: false,
+      dealerStreak: 0,
+      revealedFlowers: ['spring'],
+    });
+    expect(r1.items.find((i) => i.id === 'si_an_ke')?.faan).toBe(30);
+
+    // P1-2: 12345556789m 234p 567p, ron on 5m -> 5m completes 55m pair, giving 清龍(暗 20)!
+    const h2 = parseHandNotation('12345556789m 234567p');
+    const r2 = scoreWinningHand({
+      concealed: h2,
+      declaredMelds: [],
+      winningTile: 'wan-5',
+      selfDraw: false,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: false,
+      dealerStreak: 0,
+      revealedFlowers: ['spring'],
+    });
+    expect(r2.items.find((i) => i.id === 'qing_long_an')?.faan).toBe(20);
+
+    // P1-3: 全帶么 does NOT double-count 全帶1, while 全帶5 still scores 30!
+    const h3 = parseHandNotation('111123m 111123p 11123s');
+    const r3 = scoreWinningHand({
+      concealed: h3,
+      declaredMelds: [],
+      winningTile: 'suo-1',
+      selfDraw: false,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: false,
+      dealerStreak: 0,
+      revealedFlowers: ['spring'],
+    });
+    expect(r3.items.find((i) => i.id === 'quan_dai_yao')?.faan).toBe(40);
+    expect(r3.items.find((i) => i.id === 'quan_dai_x')).toBeUndefined();
+
+    const h4 = parseHandNotation('345555m 456555p 56755s');
+    const r4 = scoreWinningHand({
+      concealed: h4,
+      declaredMelds: [],
+      winningTile: 'suo-5',
+      selfDraw: false,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: false,
+      dealerStreak: 0,
+      revealedFlowers: ['spring'],
+    });
+    expect(r4.items.find((i) => i.id === 'quan_dai_x')?.faan).toBe(30);
+    expect(r4.items.find((i) => i.id === 'duan_yao_jiu')?.faan).toBe(5);
+  });
+
+  it('P1-4, P1-5, P1-6, P1-8, P1-9: kara-tenpai, dead waits, self-turn an_kong baseline, 天/地聽, special-shape 2nd-order', () => {
+    // P1-4: Kara-tenpai (holding all 4 copies of its only wait 1m) -> NOT tenpai!
+    const kara = parseHandNotation('1111m 234567p 234567s');
+    const uKara = computeUkeire(kara, 0, countsFromIds(kara));
+    expect(uKara.shanten).toBe(1);
+    expect(uKara.improvingTiles.length).toBe(0);
+    expect(uKara.distinctTypes).toBe(0);
+
+    // P1-9 & P2: Dead wait has distinctTypes 0 and expectedFaan 0
+    const deadTenpai = parseHandNotation('234567m 234567p 555s 9m');
+    const visAll9m = countsFromIds([...deadTenpai, 'wan-9', 'wan-9', 'wan-9']);
+    const uDead = computeUkeire(deadTenpai, 0, visAll9m);
+    expect(uDead.totalRemaining).toBe(0);
+    expect(uDead.distinctTypes).toBe(0);
+    const estDead = estimateExpectedWinFaan(
+      deadTenpai,
+      {
+        heroSeat: 0, seatWind: 0, roundWind: 'east', isDealer: false, dealerStreak: 0,
+        concealed: deadTenpai, declaredMelds: [], revealedFlowers: [], declaredTing: false,
+        opponents: [], laDebts: [], wallRemaining: 40, totalTableDiscards: 20, visibleCounts: visAll9m,
+      },
+      0,
+      'standard',
+      uDead.improvingTiles,
+    );
+    expect(estDead.expectedFaan).toBe(0);
+
+    // P1-5: call-1 pass branch uses 17-tile best discard baseline (shanten 0, realistic EV > 40)
+    const drills = getCuratedDrills(DEFAULT_RULES_CONFIG);
+    const call1 = drills.find((d) => d.id === 'call-1')!;
+    expect(call1.kind).toBe('call');
+    if (call1.kind === 'call') {
+      const passOpt = call1.solution.options.find((o) => o.option.kind === 'pass')!;
+      const kongOpt = call1.solution.options.find((o) => o.option.kind === 'an_kong')!;
+      expect(passOpt.shantenAfter).toBe(0);
+      expect(passOpt.expectedFaanAfter).toBeGreaterThan(20);
+      expect(kongOpt.netEv).toBeGreaterThan(passOpt.netEv);
+    }
+
+    // P1-6: 天/地聽 (+30) is recognized on turn 1 with 0 melds
+    const tenpai16 = parseHandNotation('234567m 234567p 45s 88p');
+    const vis16 = countsFromIds(tenpai16);
+    const u16 = computeUkeire(tenpai16, 0, vis16);
+    const tingRec = evaluateTingDecision(
+      tenpai16,
+      {
+        heroSeat: 0, seatWind: 0, roundWind: 'east', isDealer: true, dealerStreak: 0,
+        concealed: tenpai16, declaredMelds: [], revealedFlowers: [], declaredTing: false,
+        opponents: [
+          { seat: 1, name: '下家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+          { seat: 2, name: '對家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+          { seat: 3, name: '上家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+        ],
+        laDebts: [], wallRemaining: 74, totalTableDiscards: 0, visibleCounts: vis16,
+      },
+      u16.improvingTiles,
+      [],
+    );
+    expect(tingRec.shouldTing).toBe(true);
+    expect(tingRec.reasonZh).toContain('天/地聽');
+    expect(tingRec.avgFaanWithTing - tingRec.avgFaanSilent).toBeGreaterThan(40);
+
+    // P1-8: computeSecondOrderQuality returns > 0 for 1-shanten ligu hand
+    const ligu1sh = parseHandNotation('114477m 2288p 333s 159s');
+    const visLigu = countsFromIds(ligu1sh);
+    const uLigu1 = computeUkeire(ligu1sh, 0, visLigu);
+    expect(uLigu1.bestShape).toBe('ligu');
+    expect(uLigu1.shanten).toBe(1);
+    expect(computeSecondOrderQuality(ligu1sh, 0, visLigu, uLigu1)).toBeGreaterThan(0);
+  });
+
+  it('P2: curated def-2 folds/pivots away from tong, random drills maintain dealer/wind invariants, and bots cut La at 3+ streak', () => {
+    const drills = getCuratedDrills(DEFAULT_RULES_CONFIG);
+    const def2 = drills.find((d) => d.id === 'def-2')!;
+    expect(def2.kind).toBe('discard');
+    if (def2.kind === 'discard') {
+      expect(def2.solution.stance).not.toBe('all_in_attack');
+      expect(['tong-4', 'tong-5']).not.toContain(def2.solution.bestDiscard.tile);
+    }
+
+    // Verify 50 random drills across all categories have exactly 1 dealer matching seatWind
+    for (let s = 1; s <= 50; s++) {
+      const cat = (['efficiency', 'defense', 'call_ting'] as const)[s % 3]!;
+      const d = generateRandomDrill(cat, DEFAULT_RULES_CONFIG, 10000 + s * 131);
+      expect(d.context.isDealer).toBe(d.context.seatWind === 0);
+      const totalDealers = (d.context.isDealer ? 1 : 0) + d.context.opponents.filter((o) => o.isDealer).length;
+      expect(totalDealers).toBe(1);
+    }
+
+    // Bot 三口斬拉 settles bot debt at streak >= 3 and preserves zero-sum
+    const prev = createNewHand({ seed: 51 });
+    prev.laDebts = [{ debtor: 1, creditor: 0, amount: 60, streakCount: 3 }];
+    prev.handOver = { outcome: 'win', winner: 0, discarder: 1, transfers: [], laEvents: [], dealerKept: true };
+    const next = createNewHand({ prevState: prev, seed: 52 });
+    expect(next.laDebts.length).toBe(0);
+    expect(next.players[0].score).toBe(60);
+    expect(next.players[1].score).toBe(-60);
+    expect(next.players.reduce((s, p) => s + p.score, 0)).toBe(0);
   });
 });
