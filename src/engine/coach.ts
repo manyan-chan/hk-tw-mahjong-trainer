@@ -216,8 +216,34 @@ export function estimateExpectedWinFaan(
       }
     }
 
+    let expectedFaan = totalW > 0 ? weightedSum / totalW : 0;
+
+    // If hero is in silent Tenpai (not locked by 報聽) with 4+ pungs and a live pair (toitoiShanten === 1),
+    // they retain the EXACT same free pivot to 對對胡 (+30) on pong/draw as breaking Tenpai would — reflect that upgrade value!
+    if (
+      totalW > 0 &&
+      !ctx.declaredTing &&
+      ctx.wallRemaining >= 16 &&
+      ctx.declaredMelds.every(isTripletOrKong) &&
+      ![...seenPatterns].some((p) => p.includes('對對胡') || p.includes('坎坎胡'))
+    ) {
+      const c16 = countsFromIds(concealed16);
+      let cTrips = 0;
+      let cPairs = 0;
+      for (let i = 0; i < 34; i++) {
+        if (c16[i]! >= 3) cTrips++;
+        else if (c16[i] === 2) cPairs++;
+      }
+      const totTrips = ctx.declaredMelds.filter(isTripletOrKong).length + cTrips;
+      const toitoiSh = 10 - 2 * totTrips - Math.min(cPairs, Math.max(0, 6 - totTrips));
+      if (toitoiSh === 1 && totTrips >= 4 && cPairs >= 1) {
+        expectedFaan += f('dui_dui_hu') * 0.24 * 1.45;
+        seenPatterns.add(`可轉對對胡(${f('dui_dui_hu')})`);
+      }
+    }
+
     return {
-      expectedFaan: totalW > 0 ? weightedSum / totalW : 0,
+      expectedFaan,
       patterns: [...seenPatterns].slice(0, 4),
     };
   }
@@ -357,18 +383,20 @@ export function estimateExpectedWinFaan(
     const usedPairs = Math.min(pairCount, Math.max(0, 6 - totalPungUnits));
     const toitoiShanten = 10 - 2 * totalPungUnits - usedPairs;
     if (toitoiShanten <= 2 && totalPungUnits + pairCount >= 5) {
-      // Exact probability curve: toitoiShanten 1 (e.g. 3 pungs + 3 pairs -> 3 pongable pairs!)
-      // is DRAMATICALLY stronger than toitoiShanten 2 (e.g. 3 pungs + 2 pairs after breaking a pair!)
+      // Exact probability curve:
+      // - 3 pungs + 3 pairs (pairCount >= 2): 3 pongable pairs from all 3 opponents (~78% 對對胡)
+      // - 4 pungs + 1 pair + 2 singles (pairCount === 1): only 1 pongable pair + 2 self-draw singles,
+      //   while most of the 25+ standard ukeire tiles actually form chows (~34% 對對胡, NOT 88%!)
       const probDui =
         toitoiShanten <= 0
           ? 0.96
           : toitoiShanten === 1
-            ? totalPungUnits >= 4
-              ? 0.88
-              : 0.82
+            ? pairCount >= 2
+              ? 0.78
+              : 0.34
             : totalPungUnits >= 3
-              ? 0.36
-              : 0.22;
+              ? 0.32
+              : 0.2;
       faan += f('dui_dui_hu') * probDui;
       if (probDui >= 0.45) patterns.push(`對對胡路線(${f('dui_dui_hu')})`);
     }

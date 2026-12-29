@@ -1131,4 +1131,39 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
     expect(passOpt.bestShapeAfter).toBe('shiliubuda');
     expect(report.bestOption.netEv).toBeGreaterThan(passOpt.netEv + 1.5);
   });
+
+  it('never recommends breaking Tenpai (cutting 3m from 34m) when cutting 7s reaches Tenpai AND keeps identical 對對胡 pivot', () => {
+    // Exact screenshot scenario: open pungs 中/8m/9s + concealed 34m 888p 117s, wallRemaining = 49
+    const hand = parseHandNotation('34m 888p 117s');
+    const melds: Meld[] = [
+      { kind: 'pung', tiles: ['red', 'red', 'red'], open: true },
+      { kind: 'pung', tiles: ['wan-8', 'wan-8', 'wan-8'], open: true },
+      { kind: 'pung', tiles: ['suo-9', 'suo-9', 'suo-9'], open: true },
+    ];
+    const vis = countsFromIds([...hand, ...melds.flatMap((m) => m.tiles)]);
+    const rep = analyzeDiscardOptions({
+      heroSeat: 0,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: false,
+      dealerStreak: 0,
+      concealed: hand,
+      declaredMelds: melds,
+      revealedFlowers: [],
+      declaredTing: false,
+      opponents: [
+        { seat: 1, name: '下家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+        { seat: 2, name: '對家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+        { seat: 3, name: '上家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+      ],
+      laDebts: [],
+      wallRemaining: 49,
+      totalTableDiscards: 28,
+      visibleCounts: vis,
+    });
+    expect(rep.bestDiscard.tile).toBe('suo-7');
+    expect(rep.bestDiscard.shanten).toBe(0);
+    const wan3 = rep.candidates.find((c) => c.tile === 'wan-3')!;
+    expect(rep.bestDiscard.netEv).toBeGreaterThan(wan3.netEv + 5);
+  });
 });
