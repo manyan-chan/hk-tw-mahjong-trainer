@@ -79,9 +79,13 @@ export function analyzeOpponentThreats(
       suspectedPatterns.push('已報聽 (必聽牌)');
     } else {
       // Meld count progression in 16-tile Mahjong (5 melds needed)
-      if (melds.length >= 4) {
-        threat = Math.max(threat, 0.88);
-        estFaan += 14;
+      if (melds.length >= 5) {
+        threat = 0.98; // All 5 melds open -> guaranteed single-wait Tenpai (全求人/半求人)!
+        estFaan += melds.some((m) => m.kind === 'ming_kong' || m.kind === 'add_kong' || m.kind === 'an_kong') ? 10 : 20;
+        suspectedPatterns.push('五副全落地 (必聽單釣)');
+      } else if (melds.length === 4) {
+        threat = Math.max(threat, 0.86);
+        estFaan += 12;
         suspectedPatterns.push('四副落地 (警戒全求人)');
       } else if (melds.length === 3) {
         threat = Math.max(threat, 0.68);
@@ -110,10 +114,12 @@ export function analyzeOpponentThreats(
       else if (isWindTile(t0)) windMeldCount++;
     }
 
-    if (pungCount >= 3) {
+    // In 16-tile (5-meld) Mahjong, a player can have 3 pungs + 1 chow -> only flag 對對胡 if ZERO chows!
+    const hasAnyChow = melds.some((m) => m.kind === 'chow');
+    if (!hasAnyChow && pungCount >= 3) {
       estFaan += 24;
       suspectedPatterns.push('對對胡警戒');
-    } else if (pungCount === 2 && melds.length === 2) {
+    } else if (!hasAnyChow && pungCount === 2 && melds.length === 2) {
       estFaan += 8;
     }
 

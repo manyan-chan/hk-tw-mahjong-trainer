@@ -228,7 +228,8 @@ export function liguShanten16(counts: Uint8Array, openMelds: number): number {
   let best = 10;
   for (let t = 0; t < 34; t++) {
     const ct = counts[t]!;
-    // If ct === 4, using t as the triplet leaves 1 orphan (loses 2 pairs from totalPairs)
+    // A 4-of-a-kind already serves as 2 pairs; it cannot become a count-3 triplet without discarding!
+    if (ct === 4) continue;
     const pairsWithoutT = totalPairs - Math.floor(ct / 2);
     const needForTriplet = ct >= 3 ? 0 : 3 - ct;
     const needForPairs = Math.max(0, 7 - pairsWithoutT);

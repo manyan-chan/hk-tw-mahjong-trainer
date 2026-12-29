@@ -70,6 +70,7 @@ export interface PlayerState {
   flowers: BonusTileId[];
   discards: StandardTileId[];
   declaredTing: boolean;
+  declaredTianDiTing: boolean; // Preserved when Ting is declared on turn 1 before any meld/kong
   tingDiscardIndex: number;
   tianDiTingEligible: boolean;
   yiFaEligible: boolean; // 一發 (即食) active within 1 uninterrupted turn cycle after declaring Ting
@@ -413,6 +414,7 @@ export function createNewHand(params?: {
     flowers: [] as BonusTileId[],
     discards: [] as StandardTileId[],
     declaredTing: false,
+    declaredTianDiTing: false,
     tingDiscardIndex: -1,
     tianDiTingEligible: true,
     yiFaEligible: false,
@@ -573,7 +575,7 @@ function buildWinScore(
     dealerStreak: state.dealerStreak,
     revealedFlowers: p.flowers,
     declaredTing: p.declaredTing,
-    tianDiTing: p.declaredTing && p.tingDiscardIndex === 0 && !state.anyMeldOrKongOccurred,
+    tianDiTing: p.declaredTianDiTing,
     yiFa: p.yiFaEligible,
     gangMo: selfDraw && state.lastDrawSource === 'kong',
     huaMo: selfDraw && state.lastDrawSource === 'flower',
@@ -831,6 +833,7 @@ export function executeDiscard(
     p.tingDiscardIndex = p.discards.length - 1;
     p.yiFaEligible = true;
     const isTianDi = p.tingDiscardIndex === 0 && !state.anyMeldOrKongOccurred;
+    p.declaredTianDiTing = isTianDi;
     pushLog(state, `🔔 ${p.name} 宣告【${isTianDi ? '天/地聽' : '聽牌 (報聽)'}】並打出 ${TILE_SHORT_ZH[tile]}！`, 'alert');
   } else {
     // Once a Ting player discards again without winning, 一發 expires!

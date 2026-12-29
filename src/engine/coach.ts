@@ -269,17 +269,21 @@ export function estimateExpectedWinFaan(
     .map((s) => ({ suit: s, count: suitCounts[s] }))
     .sort((a, b) => b.count - a.count);
   const topSuit = sortedSuits[0]!;
-  const secondSuit = sortedSuits[1]!;
+  const thirdSuit = sortedSuits[2]!;
+  const totalTileCount = allTiles.length; // Kong-safe (16 tiles normally, 17+ with kongs)
+  const offTopSuitCount = totalTileCount - topSuit.count - honorCount;
 
-  if (topSuit.count >= 13 && honorCount === 0) {
-    faan += f('qing_yi_se') * (topSuit.count >= 15 ? 0.82 : 0.45);
-    patterns.push(`清一色路線(${f('qing_yi_se')})`);
-  } else if (topSuit.count + honorCount >= 13 && honorCount > 0) {
-    faan += f('hun_yi_se') * (topSuit.count + honorCount >= 15 ? 0.85 : 0.48);
-    patterns.push(`混一色路線(${f('hun_yi_se')})`);
-  } else if (topSuit.count + secondSuit.count >= 15 && honorCount === 0) {
-    faan += f('que_yi_men') * 0.75 + f('wu_zi');
-    patterns.push(`缺一門(${f('que_yi_men')})`);
+  if (offTopSuitCount <= 3 && honorCount === 0) {
+    const mult = offTopSuitCount === 0 ? 0.92 : offTopSuitCount === 1 ? 0.72 : offTopSuitCount === 2 ? 0.45 : 0.22;
+    faan += f('qing_yi_se') * mult;
+    if (mult >= 0.45) patterns.push(`清一色路線(${f('qing_yi_se')})`);
+  } else if (offTopSuitCount <= 3 && honorCount > 0) {
+    const mult = offTopSuitCount === 0 ? 0.92 : offTopSuitCount === 1 ? 0.74 : offTopSuitCount === 2 ? 0.46 : 0.24;
+    faan += f('hun_yi_se') * mult;
+    if (mult >= 0.45) patterns.push(`混一色路線(${f('hun_yi_se')})`);
+  } else if (thirdSuit.count <= 1 && honorCount === 0) {
+    faan += (f('que_yi_men') + f('wu_zi')) * (thirdSuit.count === 0 ? 0.88 : 0.45);
+    if (thirdSuit.count === 0) patterns.push(`缺一門(${f('que_yi_men')})`);
   }
 
   // 斷么九 (5) + 無字 (1)
@@ -331,11 +335,27 @@ export function estimateExpectedWinFaan(
       if (probDui >= 0.45) patterns.push(`對對胡路線(${f('dui_dui_hu')})`);
     }
   }
-  if (concealedTriplets >= 3) {
+  // 暗刻潛力 (16-tile supports up to 五暗刻 60番, and 暗槓 counts as 暗刻!)
+  const anKongCount = ctx.declaredMelds.filter((m) => m.kind === 'an_kong').length;
+  const totalConcealedTriplets = concealedTriplets + anKongCount;
+  if (totalConcealedTriplets >= 5) {
+    faan += f('wu_an_ke') * 0.85;
+    patterns.push(`五暗刻(${f('wu_an_ke')})`);
+  } else if (totalConcealedTriplets === 4) {
+    faan += f('si_an_ke') * 0.8;
+    patterns.push(`四暗刻(${f('si_an_ke')})`);
+  } else if (totalConcealedTriplets === 3) {
     faan += f('san_an_ke') * 0.7;
     patterns.push(`三暗刻(${f('san_an_ke')})`);
-  } else if (concealedTriplets === 2) {
+  } else if (totalConcealedTriplets === 2) {
     faan += f('liang_an_ke') * 0.65;
+  }
+
+  // 全求人 (20) / 半求人 (10) potential when 4 open non-kong melds are already down
+  const hasAnyKong = ctx.declaredMelds.some((m) => m.kind === 'ming_kong' || m.kind === 'an_kong' || m.kind === 'add_kong');
+  if (openMelds.length === 4 && !hasAnyKong) {
+    faan += f('quan_qiu_ren') * 0.35;
+    patterns.push(`全求人潛力(${f('quan_qiu_ren')})`);
   }
 
   // Honors value (三元牌 / 正位正圈風)

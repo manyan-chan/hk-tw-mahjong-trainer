@@ -698,8 +698,8 @@ function classifyWaitForDecomposition(
     return { type: 'jia_du', wonOnPair };
   }
 
-  // 對碰: 2 waits where both are pairs -> winning tile completes concealed pung
-  if (wonOnConcealedPung && waits.length === 2) {
+  // 對碰: 2 waits where both are pairs -> winning tile completes concealed pung AND decomp.pair is the other wait!
+  if (wonOnConcealedPung && waits.length === 2 && waits.includes(decomp.pair)) {
     return { type: 'dui_peng', wonOnPair: false };
   }
 

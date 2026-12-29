@@ -632,6 +632,71 @@ describe('16-Tile Shanten, Ukeire & EV Coach Engine', () => {
     const tong7 = rep.candidates.find((c) => c.tile === 'tong-7')!;
     expect(rep.bestDiscard.netEv).toBeGreaterThan(tong7.netEv + 5);
   });
+
+  it('verifies 16-tile edge cases: 4-quad ligu not false-tenpai, kong-safe flush, no false 對對胡 threat with chow', async () => {
+    const { liguShanten16 } = await import('../shanten');
+    const { analyzeOpponentThreats } = await import('../defense');
+
+    // 4 quads (1111m 2222m 3333m 4444m) CANNOT win in 1 draw as 嚦咕嚦咕 (needs to break a quad)
+    const fourQuads = parseHandNotation('1111222233334444m');
+    expect(liguShanten16(countsFromIds(fourQuads), 0)).toBeGreaterThanOrEqual(1);
+
+    // Opponent with 3 pungs + 1 chow in 16-tile Mahjong MUST NOT trigger 對對胡警戒!
+    const threats = analyzeOpponentThreats(
+      [
+        {
+          seat: 1,
+          name: '下家',
+          melds: [
+            { kind: 'pung', tiles: ['wan-1', 'wan-1', 'wan-1'], open: true },
+            { kind: 'pung', tiles: ['wan-9', 'wan-9', 'wan-9'], open: true },
+            { kind: 'pung', tiles: ['east', 'east', 'east'], open: true },
+            { kind: 'chow', tiles: ['tong-2', 'tong-3', 'tong-4'], open: true },
+          ],
+          discards: ['suo-1', 'suo-9', 'north', 'west'],
+          declaredTing: false,
+          tingDiscardIndex: -1,
+          flowerCount: 0,
+          isDealer: false,
+          dealerStreak: 0,
+        },
+      ],
+      0,
+      [],
+      5,
+      40,
+    );
+    expect(threats[0]!.suspectedPatterns.some((p) => p.includes('對對胡'))).toBe(false);
+
+    // Opponent with all 5 melds open -> guaranteed single-wait Tenpai (threat >= 0.95)!
+    const threats5 = analyzeOpponentThreats(
+      [
+        {
+          seat: 1,
+          name: '下家',
+          melds: [
+            { kind: 'chow', tiles: ['wan-1', 'wan-2', 'wan-3'], open: true },
+            { kind: 'chow', tiles: ['wan-4', 'wan-5', 'wan-6'], open: true },
+            { kind: 'chow', tiles: ['tong-2', 'tong-3', 'tong-4'], open: true },
+            { kind: 'pung', tiles: ['suo-5', 'suo-5', 'suo-5'], open: true },
+            { kind: 'pung', tiles: ['red', 'red', 'red'], open: true },
+          ],
+          discards: ['north', 'west'],
+          declaredTing: false,
+          tingDiscardIndex: -1,
+          flowerCount: 0,
+          isDealer: false,
+          dealerStreak: 0,
+        },
+      ],
+      0,
+      [],
+      5,
+      30,
+    );
+    expect(threats5[0]!.threatScore).toBeGreaterThanOrEqual(0.95);
+    expect(threats5[0]!.suspectedPatterns.some((p) => p.includes('五副全落地'))).toBe(true);
+  });
 });
 
 describe('Full 4-Player Headless Simulation (No Dead Wall)', () => {
