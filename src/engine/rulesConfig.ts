@@ -101,6 +101,7 @@ export const FAAN_CATALOG: readonly FaanRuleDef[] = [
   { id: 'ya_hu', name: '鴨糊', category: '胡牌組合', defaultFaan: 10, description: '備註：除自摸外只有1番之牌形（莊家/聽牌另計），直接改計10番' },
 
   // === 組合(順子) ===
+  { id: 'lao_shao', name: '老少', category: '組合(順子)', defaultFaan: 2, description: '同花色 123 加 789 兩組順子（不與清龍重複計算）或同花色一、九刻子/槓子' },
   { id: 'za_long_ming', name: '雜龍(明)', category: '組合(順子)', defaultFaan: 5, description: '三門不同花色組成123、456、789三組順子（含落地）' },
   { id: 'za_long_an', name: '雜龍(暗)', category: '組合(順子)', defaultFaan: 10, description: '門前暗手組成三門不同花色123、456、789' },
   { id: 'qing_long_ming', name: '清龍(明)', category: '組合(順子)', defaultFaan: 10, description: '同一門花色組成123、456、789一條龍（含落地）' },

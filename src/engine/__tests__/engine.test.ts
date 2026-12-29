@@ -403,6 +403,36 @@ describe('Exact HK-TW PNG Scoring Sheet Verification', () => {
     expect(r6fl.items.find((i) => i.id === 'duan_yao_jiu')?.faan).toBe(5);
     expect(r6fl.items.find((i) => i.id === 'wu_zi')?.faan).toBe(1);
     expect(r6fl.items.find((i) => i.id === 'zhuang_jia')?.faan).toBe(5);
+
+    // 老少 (2番): same-suit 123 + 789 awards 老少(2); 清龍 does NOT double-count 老少
+    const laoShaoHand = parseHandNotation('123789m 345p 456s 234p 66z');
+    const rLs = scoreWinningHand({
+      concealed: laoShaoHand,
+      declaredMelds: [],
+      winningTile: 'suo-4',
+      selfDraw: false,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: false,
+      dealerStreak: 0,
+      revealedFlowers: ['spring'],
+    });
+    expect(rLs.items.find((i) => i.id === 'lao_shao')?.faan).toBe(2);
+
+    const qingLongHand = parseHandNotation('123456789m 345p 456s 66z');
+    const rQl = scoreWinningHand({
+      concealed: qingLongHand,
+      declaredMelds: [],
+      winningTile: 'suo-4',
+      selfDraw: false,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: false,
+      dealerStreak: 0,
+      revealedFlowers: ['spring'],
+    });
+    expect(rQl.items.find((i) => i.id === 'qing_long_an')?.faan).toBe(20);
+    expect(rQl.items.find((i) => i.id === 'lao_shao')).toBeUndefined();
   });
 });
 

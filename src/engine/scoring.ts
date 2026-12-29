@@ -725,11 +725,13 @@ function scoreSequencePatterns(
 
   // 清龍 (same suit 1-4-7) & 雜龍 (3 different suits 1-4-7) — Note 1: count at most once (highest)
   let bestDragon: { id: string; name: string; faan: number } | null = null;
+  const qingLongSuits = new Set<string>();
   for (const suit of ['wan', 'tong', 'suo'] as const) {
     const c1 = chowInfo.filter((c) => c.suit === suit && c.start === 1);
     const c4 = chowInfo.filter((c) => c.suit === suit && c.start === 4);
     const c7 = chowInfo.filter((c) => c.suit === suit && c.start === 7);
     if (c1.length > 0 && c4.length > 0 && c7.length > 0) {
+      qingLongSuits.add(suit);
       const dark =
         c1.some((c) => isMeldDark(c.meld, winningTile, selfDraw, { used: false })) &&
         c4.some((c) => isMeldDark(c.meld, winningTile, selfDraw, { used: false })) &&
@@ -764,6 +766,17 @@ function scoreSequencePatterns(
     }
   }
   if (bestDragon) addItem(items, bestDragon.id, bestDragon.name, bestDragon.faan);
+
+  // 老少順 (2番): same suit 123 + 789 (does NOT stack on the same suit as 清龍!)
+  for (const suit of ['wan', 'tong', 'suo'] as const) {
+    if (qingLongSuits.has(suit)) continue;
+    const has123 = chowInfo.some((c) => c.suit === suit && c.start === 1);
+    const has789 = chowInfo.some((c) => c.suit === suit && c.start === 7);
+    if (has123 && has789) {
+      addItem(items, 'lao_shao', '老少', f('lao_shao'));
+      break; // Note 1: count once
+    }
+  }
 
   // 同數字跨花色順子: 五同順(60) / 四同順(25) / 三相逢(明10/暗20) / 二相逢(2)
   // Note 1: count each pattern family once (highest value)
@@ -897,6 +910,24 @@ function scoreTripletPatterns(
     }
   }
   if (bestBrother) addItem(items, bestBrother.id, bestBrother.name, bestBrother.faan);
+
+  // 老少刻 (2番): same suit 111 + 999 triplets/kongs (Note 1: skip if 老少 already scored)
+  if (!items.some((it) => it.id === 'lao_shao')) {
+    for (const suit of ['wan', 'tong', 'suo'] as const) {
+      const has1 = triplets.some((m) => {
+        const p = parseSuited(m.tiles[0]!);
+        return p?.suit === suit && p.rank === 1;
+      });
+      const has9 = triplets.some((m) => {
+        const p = parseSuited(m.tiles[0]!);
+        return p?.suit === suit && p.rank === 9;
+      });
+      if (has1 && has9) {
+        addItem(items, 'lao_shao', '老少', f('lao_shao'));
+        break;
+      }
+    }
+  }
 }
 
 function scoreSiGuiPatterns(
