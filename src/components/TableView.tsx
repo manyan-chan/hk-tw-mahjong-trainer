@@ -31,6 +31,7 @@ import {
   analyzeCallOptions,
   analyzeDiscardOptions,
   computeAccuracyScore,
+  evaluateSecondSwapDecision,
   recommendSwapTiles,
   type CallOption,
 } from '../engine/coach';
@@ -209,6 +210,22 @@ export const TableView: React.FC<TableViewProps> = ({
   }, [
     isSwapSelecting,
     gameState.swapState,
+    human.concealed,
+    human.flowers,
+    gameState.dealerSeat,
+    gameState.roundWindIndex,
+  ]);
+
+  const secondSwapAdvice = useMemo(() => {
+    if (!isSwapDecidingSecond) return null;
+    return evaluateSecondSwapDecision({
+      concealed16: human.concealed,
+      seatWind: seatWindOf(0, gameState.dealerSeat),
+      roundWind: roundWindTile(gameState.roundWindIndex),
+      revealedFlowers: human.flowers,
+    });
+  }, [
+    isSwapDecidingSecond,
     human.concealed,
     human.flowers,
     gameState.dealerSeat,
@@ -1156,28 +1173,58 @@ export const TableView: React.FC<TableViewProps> = ({
                   )}
 
                   {isSwapDecidingSecond && (
-                    <div className="flex flex-wrap items-center justify-between gap-2.5">
-                      <div className="text-xs text-amber-100 font-bold">
-                        👑 你是本局莊家：要擲骰再換第 2 輪（最多 2 次），還是直接開局？
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs text-amber-100 font-bold">
+                            👑 你是本局莊家：要擲骰再換第 2 輪（最多 2 次），還是直接開局？
+                          </span>
+                          {coachEnabled && secondSwapAdvice && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black border ${
+                                secondSwapAdvice.shouldSwapAgain
+                                  ? 'bg-purple-500/25 border-purple-300/60 text-purple-100'
+                                  : 'bg-emerald-500/25 border-emerald-300/60 text-emerald-100'
+                              }`}
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              AI {secondSwapAdvice.headlineZh}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setGameState((prev) => startNextSwapRound(prev))}
+                            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-purple-400 to-indigo-500 text-white font-black text-xs shadow-lg hover:brightness-110 cursor-pointer ${
+                              coachEnabled && secondSwapAdvice?.shouldSwapAgain
+                                ? 'ring-2 ring-amber-300'
+                                : ''
+                            }`}
+                          >
+                            <Dices className="w-3.5 h-3.5" />
+                            {coachEnabled && secondSwapAdvice?.shouldSwapAgain ? '★ ' : ''}再擲骰換第 2 輪
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setGameState((prev) => finishSwapPhase(prev))}
+                            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-amber-300 to-amber-500 text-slate-950 font-black text-xs shadow-lg hover:brightness-110 cursor-pointer ${
+                              coachEnabled && secondSwapAdvice && !secondSwapAdvice.shouldSwapAgain
+                                ? 'ring-2 ring-emerald-300'
+                                : ''
+                            }`}
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            {coachEnabled && secondSwapAdvice && !secondSwapAdvice.shouldSwapAgain ? '★ ' : ''}不換，直接開局
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setGameState((prev) => startNextSwapRound(prev))}
-                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-purple-400 to-indigo-500 text-white font-black text-xs shadow-lg hover:brightness-110 cursor-pointer"
-                        >
-                          <Dices className="w-3.5 h-3.5" />
-                          再擲骰換第 2 輪
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setGameState((prev) => finishSwapPhase(prev))}
-                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-amber-300 to-amber-500 text-slate-950 font-black text-xs shadow-lg hover:brightness-110 cursor-pointer"
-                        >
-                          <Play className="w-3.5 h-3.5" />
-                          不換，直接開局
-                        </button>
-                      </div>
+                      {coachEnabled && secondSwapAdvice && (
+                        <p className="text-[11px] text-emerald-100/85 bg-black/30 rounded-xl px-3 py-1.5 border border-white/10">
+                          <strong className="text-amber-300 mr-1">AI 解析：</strong>
+                          {secondSwapAdvice.reasonZh}
+                        </p>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1718,12 +1765,43 @@ export const TableView: React.FC<TableViewProps> = ({
               </div>
             </div>
           )}
+          {isSwapDecidingSecond && secondSwapAdvice && (
+            <div className="rounded-2xl border border-amber-400/45 bg-[#12201d]/90 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-amber-300 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4" />
+                  莊家第 2 輪換牌決策
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                    secondSwapAdvice.shouldSwapAgain
+                      ? 'bg-purple-500 text-white'
+                      : 'bg-emerald-400 text-slate-950'
+                  }`}
+                >
+                  {secondSwapAdvice.shouldSwapAgain ? '建議再換' : '建議開局'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px] font-mono-num text-emerald-200/85">
+                <span className="px-2 py-0.5 rounded bg-black/35 border border-white/10">
+                  {secondSwapAdvice.shanten === 0 ? '已聽牌' : `${secondSwapAdvice.shanten} 向聽`}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-black/35 border border-white/10">
+                  進張 {secondSwapAdvice.ukeireCount} 枚
+                </span>
+                <span className="px-2 py-0.5 rounded bg-black/35 border border-white/10">
+                  孤張廢牌 ≈{secondSwapAdvice.expendableCount}
+                </span>
+              </div>
+              <p className="text-xs text-emerald-100/90 leading-relaxed">{secondSwapAdvice.reasonZh}</p>
+            </div>
+          )}
           <CoachPanel
             report={discardReport}
             callReport={callReport}
             onHighlightTile={setHoveredCoachTile}
           />
-          {!discardReport && !callReport && !isSwapSelecting && (
+          {!discardReport && !callReport && !isSwapSelecting && !isSwapDecidingSecond && (
             <div className="rounded-2xl border border-emerald-500/20 bg-[#0a1d18]/80 p-4 text-xs text-emerald-200/70 flex items-center gap-2.5">
               <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
               <span>等待他家出牌中… 輪到你的回合時，AI 教練會即時計算牌效、番數期望值與攻守危險度。</span>

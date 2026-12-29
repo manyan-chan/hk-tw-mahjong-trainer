@@ -11,6 +11,7 @@
 import {
   analyzeCallOptions,
   analyzeDiscardOptions,
+  evaluateSecondSwapDecision,
   gradeEvLoss,
   recommendSwapTiles,
   type BotStyle,
@@ -24,7 +25,6 @@ import {
   isWinningHand,
   type Meld,
 } from './handDecomposer';
-import { computeShanten } from './shanten';
 import {
   DEFAULT_RULES_CONFIG,
   getFaanValue,
@@ -759,12 +759,15 @@ export function executeTileSwap(prevState: GameState, humanTileIndices: readonly
     return state;
   }
 
-  // Bot is 莊家 -> evaluate dealer's post-swap hand to decide whether to trigger Swap 2
+  // Bot is 莊家 -> evaluate dealer's post-swap hand via Coach advisor to decide whether to trigger Swap 2
   const dealer = state.players[state.dealerSeat];
-  const dealerSh = computeShanten(dealer.concealed, 0);
-  const botWantsSecondSwap =
-    dealerSh.shanten >= 3 ||
-    (dealerSh.shanten === 2 && dealerSh.standard >= 3);
+  const dealerAdvice = evaluateSecondSwapDecision({
+    concealed16: dealer.concealed,
+    seatWind: seatWindOf(state.dealerSeat, state.dealerSeat),
+    roundWind: roundWindTile(state.roundWindIndex),
+    revealedFlowers: dealer.flowers,
+  });
+  const botWantsSecondSwap = dealerAdvice.shouldSwapAgain;
 
   if (botWantsSecondSwap) {
     const nextRound = round + 1;

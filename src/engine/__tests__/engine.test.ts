@@ -3,6 +3,7 @@ import {
   analyzeCallOptions,
   analyzeDiscardOptions,
   estimateExpectedWinFaan,
+  evaluateSecondSwapDecision,
   evaluateTingDecision,
   recommendSwapTiles,
 } from '../coach';
@@ -1420,5 +1421,18 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
     });
     expect(recFlush.strategyLabelZh).toContain('萬子清一色');
     expect(recFlush.tiles.every((t) => !t.startsWith('wan-'))).toBe(true);
+
+    // Second-swap advisor: 1-shanten => do NOT swap again; 4-shanten junk => swap again!
+    const fastHand = parseHandNotation('123456789m 23p 56s 88p 1z');
+    const advFast = evaluateSecondSwapDecision({
+      concealed16: fastHand, seatWind: 0, roundWind: 'east', revealedFlowers: [],
+    });
+    expect(advFast.shouldSwapAgain).toBe(false);
+
+    const slowHand = parseHandNotation('12468m 1357p 2468s 123z');
+    const advSlow = evaluateSecondSwapDecision({
+      concealed16: slowHand, seatWind: 0, roundWind: 'east', revealedFlowers: [],
+    });
+    expect(advSlow.shouldSwapAgain).toBe(true);
   });
 });

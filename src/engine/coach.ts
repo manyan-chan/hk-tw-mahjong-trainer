@@ -1453,3 +1453,180 @@ export function recommendSwapTiles(params: {
     reasonZh: `建議走【${bestLabel}】，散換 ${chosenTiles.map((t) => TILE_SHORT_ZH[t]).join('、')}（保留現有面子搭子並避免餵牌）`,
   };
 }
+
+export interface SecondSwapAdvice {
+  shouldSwapAgain: boolean;
+  shanten: number;
+  bestShape: HandShapeType;
+  ukeireCount: number;
+  expendableCount: number; // isolated / low-value tiles safe to swap without breaking melds/pairs/ryanmen
+  headlineZh: string;
+  reasonZh: string;
+}
+
+/**
+ * Evaluates whether 莊家 should call for Swap Round 2 (rolling 3..6 tiles, avg 4.0) or start play immediately.
+ * Accounts for realistic opponent behavior (scattered 1-2 tiles/suit) and the risk of rolling 5-6 and breaking melds.
+ */
+export function evaluateSecondSwapDecision(params: {
+  concealed16: readonly StandardTileId[];
+  seatWind: SeatIndex;
+  roundWind: WindId;
+  revealedFlowers: readonly BonusTileId[];
+}): SecondSwapAdvice {
+  const { concealed16, seatWind, roundWind } = params;
+  const counts = countsFromIds(concealed16);
+  const shInfo = computeShanten(counts, 0);
+  const uke = computeUkeire(concealed16, 0, counts);
+
+  const myWindIdx = tileToIndex(seatWindTile(seatWind));
+  const roundWindIdx = tileToIndex(roundWind);
+
+  // Count how many truly expendable isolated tiles we can safely give away without breaking melds/pairs/ryanmen
+  let expendableCount = 0;
+  for (let i = 0; i < concealed16.length; i++) {
+    const t = concealed16[i]!;
+    const idx = tileToIndex(t);
+    const c = counts[idx]!;
+    if (c >= 2) continue; // pairs / triplets are NOT expendable
+    const ps = parseSuited(t);
+    if (!ps) {
+      // Isolated guest wind or even isolated single honor is expendable
+      const isValue = idx >= 31 || idx === myWindIdx || idx === roundWindIdx;
+      if (!isValue || shInfo.shanten >= 3) expendableCount++;
+      continue;
+    }
+    const base = ps.suitIndex * 9;
+    const r = ps.rank - 1;
+    const hasAdj = (r > 0 && counts[base + r - 1]! > 0) || (r < 8 && counts[base + r + 1]! > 0);
+    const hasGap = (r > 1 && counts[base + r - 2]! > 0) || (r < 7 && counts[base + r + 2]! > 0);
+    if (!hasAdj && !hasGap) expendableCount++;
+    else if (!hasAdj && (r === 0 || r === 8)) expendableCount++; // weak 1-3 / 7-9 edge kanchan
+  }
+
+  // Check flush status
+  const suitCounts: Record<Suit, number> = { wan: 0, tong: 0, suo: 0 };
+  let honorCount = 0;
+  for (const t of concealed16) {
+    const ps = parseSuited(t);
+    if (ps) suitCounts[ps.suit]++;
+    else honorCount++;
+  }
+  const maxSuit = Math.max(suitCounts.wan, suitCounts.tong, suitCounts.suo);
+  const offSuitPure = 16 - maxSuit;
+  const offSuitHalf = 16 - maxSuit - honorCount;
+
+  const isAlreadyPureFlush =
+    (maxSuit >= 14 && offSuitPure <= 2) || (maxSuit >= 10 && offSuitHalf <= 1);
+  const hasFlushToClean =
+    !isAlreadyPureFlush &&
+    ((maxSuit >= 10 && offSuitPure >= 3) || (maxSuit >= 8 && maxSuit + honorCount >= 11 && offSuitHalf >= 3));
+
+  const sh = shInfo.shanten;
+  const shapePrefix =
+    shInfo.bestShape === 'ligu'
+      ? '嚦咕'
+      : shInfo.bestShape === 'shiliubuda'
+        ? '十六不搭'
+        : shInfo.bestShape === 'shisanyao'
+          ? '十三么'
+          : '';
+
+  // 1. Already Tenpai (0向聽) -> NEVER swap! Direct 天聽 (+30) / 天胡 (+100)!
+  if (sh <= 0) {
+    return {
+      shouldSwapAgain: false,
+      shanten: sh,
+      bestShape: shInfo.bestShape,
+      ukeireCount: uke.totalRemaining,
+      expendableCount,
+      headlineZh: '強烈建議：不換，直接開局！',
+      reasonZh: `你已達${shapePrefix}聽牌（進張 ${uke.totalRemaining} 枚），莊家摸第 17 張直接拚天胡(100)或宣告天聽(30)，切勿再換破壞牌型！`,
+    };
+  }
+
+  // 2. 1-shanten -> NEVER swap! Huge edge for 七/十只牌內 and avoids helping opponents!
+  if (sh === 1) {
+    return {
+      shouldSwapAgain: false,
+      shanten: sh,
+      bestShape: shInfo.bestShape,
+      ukeireCount: uke.totalRemaining,
+      expendableCount,
+      headlineZh: '強烈建議：不換，直接開局！',
+      reasonZh: `手牌已達${shapePrefix} 1 向聽（${uke.totalRemaining} 枚進張），莊家先摸先攻極易搶下七/十只牌內，再換反而可能擲出 5–6 點被迫拆面子並幫對手整理手牌。`,
+    };
+  }
+
+  // 3. Already pure flush at 2-3 shanten -> DON'T swap (opponents will send scattered off-suit tiles!)
+  if (isAlreadyPureFlush && sh <= 3) {
+    return {
+      shouldSwapAgain: false,
+      shanten: sh,
+      bestShape: shInfo.bestShape,
+      ukeireCount: uke.totalRemaining,
+      expendableCount,
+      headlineZh: '建議：不換，直接開局',
+      reasonZh: `手牌已成形一色大牌（${sh}向聽），再換對手只會塞雜色廢牌給你，直接開局搶摸本門更穩。`,
+    };
+  }
+
+  // 4. Clean 2-shanten -> usually start immediately unless holding a monster flush with 3+ off-suit tiles to dump
+  if (sh === 2) {
+    if (hasFlushToClean && expendableCount >= 4) {
+      return {
+        shouldSwapAgain: true,
+        shanten: sh,
+        bestShape: shInfo.bestShape,
+        ukeireCount: uke.totalRemaining,
+        expendableCount,
+        headlineZh: '建議：再換第 2 輪（清雜色衝一色）',
+        reasonZh: `雖已 2 向聽但有明顯一色骨架且尚餘 ${expendableCount} 張可換雜牌，再換一輪有機會直接成型混/清一色。`,
+      };
+    }
+    return {
+      shouldSwapAgain: false,
+      shanten: sh,
+      bestShape: shInfo.bestShape,
+      ukeireCount: uke.totalRemaining,
+      expendableCount,
+      headlineZh: '建議：不換，直接開局',
+      reasonZh: `目前${shapePrefix} 2 向聽（可換廢牌僅約 ${expendableCount} 張），身為莊家先摸進攻節奏領先；再擲骰若出 4–6 點易被迫拆好搭且白幫三家改善手牌。`,
+    };
+  }
+
+  // 5. 3-shanten -> swap again if we have enough expendable junk (>= 3) or a flush to clean!
+  if (sh === 3) {
+    if (expendableCount >= 3 || hasFlushToClean) {
+      return {
+        shouldSwapAgain: true,
+        shanten: sh,
+        bestShape: shInfo.bestShape,
+        ukeireCount: uke.totalRemaining,
+        expendableCount,
+        headlineZh: '建議：再擲骰換第 2 輪',
+        reasonZh: `目前仍處 ${sh} 向聽且手握約 ${expendableCount} 張孤張廢牌，首輪換牌後速度偏慢，再換一輪清掉廢牌勝率提升明顯。`,
+      };
+    }
+    return {
+      shouldSwapAgain: false,
+      shanten: sh,
+      bestShape: shInfo.bestShape,
+      ukeireCount: uke.totalRemaining,
+      expendableCount,
+      headlineZh: '建議：不換，直接開局',
+      reasonZh: `雖為 3 向聽但牌型連張緊密（孤張僅 ${expendableCount} 張），再換若擲出 5–6 點會被迫拆搭子。`,
+    };
+  }
+
+  // 6. 4+ shanten -> strongly recommend swapping again!
+  return {
+    shouldSwapAgain: true,
+    shanten: sh,
+    bestShape: shInfo.bestShape,
+    ukeireCount: uke.totalRemaining,
+    expendableCount,
+    headlineZh: '強烈建議：再擲骰換第 2 輪！',
+    reasonZh: `目前手牌尚有 ${sh} 向聽（約 ${expendableCount} 張孤張廢牌），明顯落後首輪換牌後的平均牌速，強烈建議再換一輪補救手牌。`,
+  };
+}
