@@ -600,6 +600,38 @@ describe('16-Tile Shanten, Ukeire & EV Coach Engine', () => {
     expect(wan1.shanten).toBe(4);
     expect(rep.bestDiscard.netEv).toBeGreaterThan(wan1.netEv + 3);
   });
+
+  it('preserves 3 live pairs (66m, 33p, 77p) for 對對胡(30) by cutting 8筒/5萬 instead of breaking 77筒', () => {
+    const hand = parseHandNotation('566m 33778p');
+    const melds: Meld[] = [
+      { kind: 'pung', tiles: ['south', 'south', 'south'], open: true },
+      { kind: 'pung', tiles: ['tong-1', 'tong-1', 'tong-1'], open: true },
+      { kind: 'pung', tiles: ['suo-8', 'suo-8', 'suo-8'], open: true },
+    ];
+    const rep = analyzeDiscardOptions({
+      heroSeat: 0,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: true,
+      dealerStreak: 0,
+      concealed: hand,
+      declaredMelds: melds,
+      revealedFlowers: [],
+      declaredTing: false,
+      opponents: [
+        { seat: 1, name: '下家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+        { seat: 2, name: '對家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+        { seat: 3, name: '上家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+      ],
+      laDebts: [],
+      wallRemaining: 55,
+      totalTableDiscards: 24,
+      visibleCounts: countsFromIds([...hand, ...melds.flatMap((m) => m.tiles)]),
+    });
+    expect(['tong-8', 'wan-5']).toContain(rep.bestDiscard.tile);
+    const tong7 = rep.candidates.find((c) => c.tile === 'tong-7')!;
+    expect(rep.bestDiscard.netEv).toBeGreaterThan(tong7.netEv + 5);
+  });
 });
 
 describe('Full 4-Player Headless Simulation (No Dead Wall)', () => {

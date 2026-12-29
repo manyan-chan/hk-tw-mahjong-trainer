@@ -309,12 +309,27 @@ export function estimateExpectedWinFaan(
     faan += f('wu_zi_hua') * 0.7;
   }
 
-  // 對對胡 (30) + 暗刻潛力
+  // 對對胡 (30) + 暗刻潛力 — use exact 16-tile 對對胡 Shanten (5 triplets + 1 pair = 6 groups!)
   const totalPungUnits = openTriplets + concealedTriplets;
-  if (ctx.declaredMelds.every(isTripletOrKong) && totalPungUnits + pairCount >= 5) {
-    const probDui = totalPungUnits >= 4 ? 0.85 : totalPungUnits === 3 ? 0.52 : 0.25;
-    faan += f('dui_dui_hu') * probDui;
-    if (probDui >= 0.45) patterns.push(`對對胡路線(${f('dui_dui_hu')})`);
+  if (ctx.declaredMelds.every(isTripletOrKong)) {
+    const usedPairs = Math.min(pairCount, Math.max(0, 6 - totalPungUnits));
+    const toitoiShanten = 10 - 2 * totalPungUnits - usedPairs;
+    if (toitoiShanten <= 2 && totalPungUnits + pairCount >= 5) {
+      // Exact probability curve: toitoiShanten 1 (e.g. 3 pungs + 3 pairs -> 3 pongable pairs!)
+      // is DRAMATICALLY stronger than toitoiShanten 2 (e.g. 3 pungs + 2 pairs after breaking a pair!)
+      const probDui =
+        toitoiShanten <= 0
+          ? 0.96
+          : toitoiShanten === 1
+            ? totalPungUnits >= 4
+              ? 0.88
+              : 0.82
+            : totalPungUnits >= 3
+              ? 0.36
+              : 0.22;
+      faan += f('dui_dui_hu') * probDui;
+      if (probDui >= 0.45) patterns.push(`對對胡路線(${f('dui_dui_hu')})`);
+    }
   }
   if (concealedTriplets >= 3) {
     faan += f('san_an_ke') * 0.7;
@@ -501,11 +516,28 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
       ctx.allTableDiscardsAfterTing,
     );
 
+    // Count 對對胡 Pong acceleration when committed to open triplets (can Pong pairs from ALL 3 opponents!)
+    let toitoiPongBoost = 0;
+    if (ctx.declaredMelds.length >= 2 && ctx.declaredMelds.every(isTripletOrKong)) {
+      const afterCounts = countsFromIds(after16);
+      let cTrips = 0;
+      let cPairs = 0;
+      for (let i = 0; i < 34; i++) {
+        if (afterCounts[i]! >= 3) cTrips++;
+        else if (afterCounts[i] === 2) cPairs++;
+      }
+      const totTrips = ctx.declaredMelds.length + cTrips;
+      const toitoiSh = 10 - 2 * totTrips - Math.min(cPairs, Math.max(0, 6 - totTrips));
+      if (toitoiSh <= 1) {
+        // Each live pair is pongable from 3 opponents (~3x speed) AND preserves 對對胡 (+30番)
+        toitoiPongBoost = cPairs * 1.15;
+      }
+    }
+
     // Core Min/Max Net EV Formula:
     // 1. Expected Win Value: P(win) * E[WinValue] (strictly monotonic in shanten!)
     // 2. Shanten Progression Base: strong step per shanten so AI never backslides unless chasing big faan or folding
-    // 3. Normalized Ukeire + 2nd-order + Shape Quality: breaks ties cleanly within same shanten tier
-    //    (e.g. strictly prefers cutting isolated guest winds 南/西 over connected suited tiles 1萬/4索!)
+    // 3. Normalized Ukeire + 2nd-order + Shape Quality + Toitoi Pong Boost
     const ukeScale = [16, 32, 50, 68, 85, 100][Math.min(5, Math.max(0, uke.shanten))]!;
     const normUke = Math.min(1.35, uke.totalRemaining / ukeScale);
     const norm2nd = uke.shanten >= 1 && uke.shanten <= 3 ? Math.min(1.2, secondOrder / 36) : 0;
@@ -516,7 +548,8 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
       Math.max(0, 6 - uke.shanten) * 3.2 +
       normUke * (uke.shanten <= 1 ? 3.8 : 2.6) +
       norm2nd * 1.1 +
-      shapeQuality;
+      shapeQuality +
+      toitoiPongBoost;
 
     // Extra defense urgency when hero is far from tenpai while opponent is threatening / Ting / holding La
     const defenseMultiplier =
