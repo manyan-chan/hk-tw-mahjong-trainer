@@ -3,7 +3,7 @@ import {
   analyzeCallOptions,
   analyzeDiscardOptions,
 } from '../coach';
-import { getCuratedDrills } from '../drills';
+import { generateRandomDrill, getCuratedDrills, type DrillScenario } from '../drills';
 import {
   createNewHand,
   executeDiscard,
@@ -549,6 +549,26 @@ describe('16-Tile Shanten, Ukeire & EV Coach Engine', () => {
     const call3 = drills.find((d) => d.id === 'call-3');
     if (call3?.kind === 'call') {
       expect(call3.solution.bestOption.option.kind).toBe('pung');
+    }
+
+    // Strict physical deck invariant: NEVER > 4 copies of ANY tile across all curated & 30 generated drills!
+    const assertMax4Copies = (d: DrillScenario) => {
+      const all: StandardTileId[] = [
+        ...d.context.concealed,
+        ...d.context.declaredMelds.flatMap((m) => m.tiles),
+        ...d.context.opponents.flatMap((o) => [...o.melds.flatMap((m) => m.tiles), ...o.discards]),
+      ];
+      if (d.kind === 'call' && d.fromOpponentName !== '自家摸牌') {
+        all.push(d.incomingTile);
+      }
+      const counts = countsFromIds(all);
+      for (let i = 0; i < 34; i++) {
+        expect(counts[i]!).toBeLessThanOrEqual(4);
+      }
+    };
+    for (const d of drills) assertMax4Copies(d);
+    for (let s = 1; s <= 30; s++) {
+      assertMax4Copies(generateRandomDrill('all', DEFAULT_RULES_CONFIG, 5000 + s * 97));
     }
   });
 

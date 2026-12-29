@@ -84,11 +84,15 @@ function makeVisibleCounts(
   return counts;
 }
 
-function emptyOpponents(): OpponentPublicView[] {
+function emptyOpponents(excludeTiles: readonly StandardTileId[] = []): OpponentPublicView[] {
+  const excluded = new Set(excludeTiles);
+  const safePick = (candidates: StandardTileId[]): StandardTileId[] =>
+    candidates.filter((t) => !excluded.has(t)).slice(0, 4);
+
   return [
-    { seat: 1, name: '下家', melds: [], discards: ['east', 'north', 'wan-9', 'suo-1'], declaredTing: false, tingDiscardIndex: -1, flowerCount: 1, isDealer: false, dealerStreak: 0 },
-    { seat: 2, name: '對家', melds: [], discards: ['west', 'white', 'tong-1', 'wan-1'], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
-    { seat: 3, name: '上家', melds: [], discards: ['south', 'suo-9', 'tong-9', 'red'], declaredTing: false, tingDiscardIndex: -1, flowerCount: 1, isDealer: false, dealerStreak: 0 },
+    { seat: 1, name: '下家', melds: [], discards: safePick(['east', 'north', 'wan-9', 'suo-1', 'tong-1', 'west']), declaredTing: false, tingDiscardIndex: -1, flowerCount: 1, isDealer: false, dealerStreak: 0 },
+    { seat: 2, name: '對家', melds: [], discards: safePick(['west', 'white', 'tong-1', 'wan-1', 'suo-9', 'south']), declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+    { seat: 3, name: '上家', melds: [], discards: safePick(['south', 'suo-9', 'tong-9', 'green', 'north', 'east']), declaredTing: false, tingDiscardIndex: -1, flowerCount: 1, isDealer: false, dealerStreak: 0 },
   ];
 }
 
@@ -350,7 +354,7 @@ export function getCuratedDrills(config: RulesConfig = DEFAULT_RULES_CONFIG): Dr
   // === DRILL 6: 鳴牌決策 — 暗槓即時收 15 分現金獎 vs 留手 ===
   {
     const hand17 = sortTileIds(parseHandNotation('234m 567p 34589s 5555z 77m'));
-    const opps = emptyOpponents();
+    const opps = emptyOpponents(['red']);
     const ctx: CoachContext = {
       heroSeat: 0,
       seatWind: 0,
@@ -439,7 +443,7 @@ export function getCuratedDrills(config: RulesConfig = DEFAULT_RULES_CONFIG): Dr
       { kind: 'pung', tiles: ['wan-9', 'wan-9', 'wan-9'], open: true, claimedTile: 'wan-9' },
       { kind: 'pung', tiles: ['east', 'east', 'east'], open: true, claimedTile: 'east' },
     ];
-    const opps = emptyOpponents();
+    const opps = emptyOpponents(['east', 'wan-9', 'red', 'green']);
     const incoming: StandardTileId = 'red';
     const ctx: CoachContext = {
       heroSeat: 0,
@@ -571,12 +575,38 @@ export function generateRandomDrill(
 
   const isDefense = chosenCat === 'defense';
   const { hand: hand17, remainingDeck } = buildRealisticHand(rng, 17, rng() < 0.25);
+  const deckPool = [...remainingDeck];
+  const takeFromPool = (id: StandardTileId): boolean => {
+    const idx = deckPool.indexOf(id);
+    if (idx < 0) return false;
+    deckPool.splice(idx, 1);
+    return true;
+  };
 
-  // For defense drills, inject 1-2 tiles from hero's hand into the threatening opponent's river as real genbutsu choices
-  const genbutsuCandidates = [hand17[0]!, hand17[hand17.length - 1]!];
+  // For defense drills, inject 1-2 REAL remaining copies of hero's tiles into opp1's river as genbutsu (never > 4 total!)
+  const genbutsuDiscards: StandardTileId[] = [];
+  if (isDefense) {
+    for (const cand of [...new Set(hand17)]) {
+      if (genbutsuDiscards.length >= 2) break;
+      if (takeFromPool(cand)) genbutsuDiscards.push(cand);
+    }
+  }
+  const opp2Melds: Meld[] = [];
+  if (isDefense) {
+    // Only give對家 an open pung if 3 copies genuinely exist in remaining deckPool!
+    for (const hTile of ['red', 'green', 'white', 'east'] as const) {
+      if (deckPool.filter((t) => t === hTile).length >= 3) {
+        takeFromPool(hTile); takeFromPool(hTile); takeFromPool(hTile);
+        opp2Melds.push({ kind: 'pung', tiles: [hTile, hTile, hTile], open: true, claimedTile: hTile });
+        break;
+      }
+    }
+  }
+
+  const drawN = (n: number) => deckPool.splice(0, n);
   const opp1Discards = isDefense
-    ? [...remainingDeck.slice(0, 7), genbutsuCandidates[0]!, remainingDeck[8]!, genbutsuCandidates[1]!]
-    : remainingDeck.slice(0, 9);
+    ? [...drawN(7), ...genbutsuDiscards.slice(0, 1), ...drawN(1), ...genbutsuDiscards.slice(1, 2)]
+    : drawN(9);
 
   const opp1Streak = isDefense ? Math.floor(rng() * 3) : 0;
   const laAmount = isDefense ? 20 + Math.floor(rng() * 30) : 0;
@@ -596,11 +626,9 @@ export function generateRandomDrill(
     },
     {
       seat: 2,
-      name: isDefense && rng() < 0.5 ? '對家 · 碰牌施壓' : '對家',
-      melds: isDefense
-        ? [{ kind: 'pung', tiles: ['red', 'red', 'red'], open: true, claimedTile: 'red' }]
-        : [],
-      discards: remainingDeck.slice(10, 19),
+      name: opp2Melds.length > 0 ? '對家 · 碰牌施壓' : '對家',
+      melds: opp2Melds,
+      discards: drawN(9),
       declaredTing: false,
       tingDiscardIndex: -1,
       flowerCount: Math.floor(rng() * 2),
@@ -611,7 +639,7 @@ export function generateRandomDrill(
       seat: 3,
       name: '上家',
       melds: [],
-      discards: remainingDeck.slice(20, 28),
+      discards: drawN(8),
       declaredTing: false,
       tingDiscardIndex: -1,
       flowerCount: Math.floor(rng() * 2),
@@ -728,7 +756,15 @@ function generateRandomCallDrill(config: RulesConfig, seed: number): CallDrillSc
     );
   }
 
-  const opps = emptyOpponents();
+  const deckPool = [...remainingDeck];
+  const incIdx = deckPool.indexOf(incoming);
+  if (incIdx >= 0) deckPool.splice(incIdx, 1);
+
+  const opps: OpponentPublicView[] = [
+    { seat: 1, name: '下家', melds: [], discards: deckPool.splice(0, 5), declaredTing: false, tingDiscardIndex: -1, flowerCount: 1, isDealer: false, dealerStreak: 0 },
+    { seat: 2, name: '對家', melds: [], discards: deckPool.splice(0, 5), declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
+    { seat: 3, name: '上家', melds: [], discards: deckPool.splice(0, 5), declaredTing: false, tingDiscardIndex: -1, flowerCount: 1, isDealer: false, dealerStreak: 0 },
+  ];
   const wallRemaining = 26 + Math.floor(rng() * 34);
   const ctx: CoachContext = {
     heroSeat: 0,
