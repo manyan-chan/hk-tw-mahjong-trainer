@@ -507,14 +507,11 @@ function estimateWinProbability(shanten: number, ukeireCount: number, wallRemain
  * - Strongly penalizes keeping isolated guest winds (客風孤張 e.g. 南/西 when not seat/round wind)
  * - Prefers keeping connected middle suited tiles (e.g. 4索 next to 12索) and ryanmen shapes over 1/9 or honors
  */
-function computeShapeQualityBonus(
-  concealed16: readonly StandardTileId[],
-  seatWind: SeatIndex,
-  roundWind: WindId,
+function computeShapeQualityFromCounts(
+  counts: Uint8Array,
+  myWindIdx: number,
+  roundWindIdx: number,
 ): number {
-  const counts = countsFromIds(concealed16);
-  const myWindIdx = tileToIndex(seatWindTile(seatWind));
-  const roundWindIdx = tileToIndex(roundWind);
   let bonus = 0;
 
   // 1. Honor tiles: isolated guest winds are dead weight; value honors slightly better; pairs/triplets good
@@ -561,6 +558,18 @@ function computeShapeQualityBonus(
   }
 
   return bonus;
+}
+
+function computeShapeQualityBonus(
+  concealed16: readonly StandardTileId[],
+  seatWind: SeatIndex,
+  roundWind: WindId,
+): number {
+  return computeShapeQualityFromCounts(
+    countsFromIds(concealed16),
+    tileToIndex(seatWindTile(seatWind)),
+    tileToIndex(roundWind),
+  );
 }
 
 /**
@@ -1212,11 +1221,14 @@ export interface SwapRecommendation {
 
 /**
  * Recommends the best `swapCount` (3..6) tiles to swap out of a 16-tile hand before Turn 1.
- * Models realistic human-table play:
- * - Opponents rarely pass connected 面子/搭子 (they split 1-2 isolated tiles per suit for safety),
- *   so protecting your own completed melds/搭子/pairs is the default highest-EV line.
- * - Only commits to 混一色/清一色 when the hand ALREADY holds a monster flush skeleton (10+ in-suit / 11+ suited+honors).
- * - Actively avoids feeding opponents pairs, connected 搭子, or 3+ tiles of a single suit unless forced by a monster hand.
+ * Uses exact shanten beam search on the remaining (16 - k) kept tiles so completed melds (面子)
+ * and strong 搭子 are NEVER broken when redundant floating tiles exist!
+ * Balances attack & defense:
+ * - Fast hands (baseShanten <= 2) or 莊家 prioritize preserving intact melds & minimal shanten.
+ * - Strongly avoids feeding opponents pairs or adjacent connected 搭子 (e.g. 45m / 78s);
+ *   gap kanchan (e.g. 4m 6m) is only mildly penalized.
+ * - On normal hands, balances outgoing suit spread and 么九/字 vs 中張.
+ * - Commits to 混帶么/全帶么, 嚦咕嚦咕, 混一色, or 清一色 only when the hand already holds a real skeleton.
  */
 export function recommendSwapTiles(params: {
   concealed16: readonly StandardTileId[];
@@ -1234,106 +1246,122 @@ export function recommendSwapTiles(params: {
   const counts = countsFromIds(concealed16);
   const myWindIdx = tileToIndex(seatWindTile(seatWind));
   const roundWindIdx = tileToIndex(roundWind);
+  const baseShanten = standardShanten16(counts, 0);
+  const isDealer = seatWind === 0;
+  // When hand is already fast (<=2 shanten) or dealer with a good hand, prioritize preserving melds & attack speed
+  const attackScale = baseShanten <= 2 ? 0.65 : isDealer && baseShanten <= 3 ? 0.8 : 1.0;
 
-  // Count how strongly each tile participates in completed melds / pairs / connected taatsu
-  const baseKeepScore = (idxInHand: number): number => {
-    const t = concealed16[idxInHand]!;
-    const tIdx = tileToIndex(t);
-    const c = counts[tIdx]!;
-    const ps = parseSuited(t);
+  // Defensive feeding penalty evaluated on the outgoing tile multiset
+  const computeFeedPenalty = (out: Uint8Array): number => {
+    let pen = 0;
+    let outTermHonor = 0;
+    let outMid456 = 0;
 
-    if (!ps) {
-      const isValue = tIdx >= 31 || tIdx === myWindIdx || tIdx === roundWindIdx;
-      if (c >= 3) return isValue ? 11.0 : 9.5;
-      if (c === 2) return isValue ? 7.0 : 4.8;
-      return isValue ? 0.8 : -2.0; // isolated guest winds are safest/best to swap out
+    for (let i = 0; i < 34; i++) {
+      const c = out[i]!;
+      if (c === 0) continue;
+      // Strongly avoid passing a pair/triplet (2+ identical tiles)
+      if (c >= 2) pen += 4.8 * (c - 1);
+      if (i >= 27) {
+        outTermHonor += c;
+      } else {
+        const r = i % 9;
+        if (r === 0 || r === 8) outTermHonor += c;
+        else if (r >= 3 && r <= 5) outMid456 += c;
+      }
     }
 
-    const base = ps.suitIndex * 9;
-    const r = ps.rank - 1;
-    const left1 = r > 0 ? counts[base + r - 1]! : 0;
-    const right1 = r < 8 ? counts[base + r + 1]! : 0;
-    const left2 = r > 1 ? counts[base + r - 2]! : 0;
-    const right2 = r < 7 ? counts[base + r + 2]! : 0;
+    for (let s = 0; s < 3; s++) {
+      const base = s * 9;
+      let sCount = 0;
+      for (let r = 0; r < 9; r++) sCount += out[base + r]!;
+      // Mild-to-moderate penalty for passing 3+ tiles of the same suit
+      if (sCount >= 3) pen += (sCount - 2) * 1.5;
 
-    let s = 0;
-    if (c >= 3) s += 10.5;
-    else if (c === 2) s += 6.2;
+      // Strongly avoid passing adjacent connected tiles (especially middle ryanmen like 45m / 78s)
+      for (let r = 0; r < 8; r++) {
+        if (out[base + r]! > 0 && out[base + r + 1]! > 0) {
+          pen += r >= 1 && r <= 6 ? 4.2 : 2.4;
+        }
+      }
+      // Small penalty for 1-gap kanchan (e.g. 4m 6m — much less dangerous than adjacent 4m 5m!)
+      for (let r = 0; r < 7; r++) {
+        if (out[base + r]! > 0 && out[base + r + 1] === 0 && out[base + r + 2]! > 0) {
+          pen += 0.55;
+        }
+      }
+    }
 
-    // Completed sequence membership (e.g. 456) is VERY valuable since opponents won't pass you melds!
-    const inSeq =
-      (left1 > 0 && right1 > 0) ||
-      (left1 > 0 && left2 > 0) ||
-      (right1 > 0 && right2 > 0);
-    if (inSeq) s += 7.5;
-    else if (left1 > 0 || right1 > 0) s += r >= 1 && r <= 7 ? 5.0 : 3.2; // ryanmen vs penchan
-    else if (left2 > 0 || right2 > 0) s += 2.2; // kanchan
-
-    if (r >= 2 && r <= 6) s += 0.9;
-    else if (r === 0 || r === 8) s -= 0.9;
-    return s;
+    // Balance 么九/字 vs 中張: avoid dumping 4+ pure terminals/honors or 3+ middle 4/5/6 tiles unnecessarily
+    if (outTermHonor >= 4) pen += (outTermHonor - 3) * 1.4;
+    if (outMid456 >= 3) pen += (outMid456 - 2) * 0.9;
+    return pen;
   };
 
   type StrategySpec = {
     label: string;
-    defensiveSpreadWeight: number; // how strongly to avoid giving 3+ same suit / pairs / taatsu
-    scoreTileKeep: (idxInHand: number) => number;
-    bonusKept: (keptCounts: Uint8Array, keptTiles: StandardTileId[]) => number;
+    defensiveSpreadWeight: number;
+    scoreKept: (kept: Uint8Array, isFinal: boolean) => number;
   };
 
   const suitZh: Record<Suit, string> = { wan: '萬子', tong: '筒子', suo: '索子' };
   const strategies: StrategySpec[] = [
-    // 1. Default: Protect existing 面子/搭子 + safe scattered passing (1-2 per suit)
+    // 1. Default: Exact-shanten meld/taatsu preservation + balanced defensive spread
     {
-      label: revealedFlowers.length === 0 ? '保留面子搭子 · 散換防餵牌' : '牌效保面子 · 散換防餵牌',
-      defensiveSpreadWeight: 1.0,
-      scoreTileKeep: (i) => {
-        let s = baseKeepScore(i);
-        if (revealedFlowers.length === 0 && isHonorTile(concealed16[i]!) && counts[tileToIndex(concealed16[i]!)] === 1) {
-          s -= 1.8;
+      label:
+        baseShanten <= 2
+          ? '全攻保面子 · 最小向聽換牌'
+          : revealedFlowers.length === 0
+            ? '保留面子搭子 · 散換防餵牌'
+            : '牌效保面子 · 散換防餵牌',
+      defensiveSpreadWeight: 1.0 * attackScale,
+      scoreKept: (kept) => {
+        const sh = standardShanten16(kept, 0);
+        const shape = computeShapeQualityFromCounts(kept, myWindIdx, roundWindIdx);
+        let hasHonor = false;
+        let hasTerm = false;
+        for (let i = 27; i < 34; i++) if (kept[i]! > 0) hasHonor = true;
+        for (let s = 0; s < 3; s++) {
+          if (kept[s * 9]! > 0 || kept[s * 9 + 8]! > 0) hasTerm = true;
         }
-        return s;
-      },
-      bonusKept: (keptCounts, keptTiles) => {
-        const sh = standardShanten16(keptCounts, 0);
-        const noHonors = keptTiles.every((t) => !isHonorTile(t));
-        const allMiddle = keptTiles.every((t) => !isTerminalOrHonor(t));
         return (
-          (10 - sh) * 3.0 +
-          (revealedFlowers.length === 0 && noHonors ? 3.2 : 0) +
-          (allMiddle ? 2.0 : 0)
+          (10 - sh) * 6.5 +
+          shape +
+          (revealedFlowers.length === 0 && !hasHonor ? 2.2 : 0) +
+          (!hasHonor && !hasTerm ? 1.6 : 0)
         );
       },
     },
-    // 2. Pairs / 八面聽嚦咕嚦咕 (60番) / 對對胡 (30番) — only when already pair-heavy (5+ pairs/triplets)!
-    {
+  ];
+
+  // 2. Pairs / 八面聽嚦咕嚦咕 (60番) / 對對胡 (30番) — only when already pair-heavy (5+ pairs/triplets)!
+  let rawPairTrips = 0;
+  for (let i = 0; i < 34; i++) {
+    if (counts[i]! >= 2) rawPairTrips++;
+  }
+  if (rawPairTrips >= 5) {
+    strategies.push({
       label: '嚦咕嚦咕 (60番) 對子路線',
-      defensiveSpreadWeight: 0.9,
-      scoreTileKeep: (i) => {
-        const c = counts[tileToIndex(concealed16[i]!)]!;
-        if (c >= 3) return 11.5;
-        if (c === 2) return 10.0;
-        return baseKeepScore(i) * 0.35;
-      },
-      bonusKept: (keptCounts) => {
+      defensiveSpreadWeight: 0.9 * attackScale,
+      scoreKept: (kept, isFinal) => {
         let pairs = 0;
         let trips = 0;
         for (let i = 0; i < 34; i++) {
-          if (keptCounts[i]! >= 3) trips++;
-          else if (keptCounts[i] === 2) pairs++;
+          if (kept[i]! >= 3) trips++;
+          else if (kept[i] === 2) pairs++;
         }
-        if (pairs + trips < 5) return -25;
-        const liguSh = liguShanten16(keptCounts, 0);
-        return pairs * 2.2 + trips * 2.8 + (10 - liguSh) * 2.2;
+        if (isFinal && pairs + trips < 5) return -30;
+        const liguSh = liguShanten16(kept, 0);
+        return (10 - liguSh) * 5.6 + pairs * 1.6 + trips * 2.2 + (pairs + trips >= 5 ? 5.5 : -10);
       },
-    },
-  ];
+    });
+  }
 
   // 2b. 混帶么 (20) / 全帶么 (40) / 花么九 (30+30):
   // Real human players heavily pass 1/9 terminals & honor tiles, so keeping a genuine 帶么 skeleton
   // (8+ terminals/honors and 12+ 1-3/7-9/honor tiles) and dumping 4/5/6 middle tiles is a realistic attack route!
   let rawTermHonor = 0;
-  let rawDaiYaoFit = 0; // tiles that can belong to 帶么 groups: 1,2,3,7,8,9 or honors
+  let rawDaiYaoFit = 0;
   for (const t of concealed16) {
     if (isTerminalOrHonor(t)) {
       rawTermHonor++;
@@ -1347,68 +1375,61 @@ export function recommendSwapTiles(params: {
     const hasHonorsInHand = concealed16.some(isHonorTile);
     strategies.push({
       label: hasHonorsInHand ? '混帶么 / 花么九路線（收1·9·字）' : '全帶么路線（收1·9）',
-      defensiveSpreadWeight: 0.85,
-      scoreTileKeep: (i) => {
-        const t = concealed16[i]!;
-        if (isTerminalOrHonor(t)) return 9.5 + baseKeepScore(i) * 0.6;
-        const ps = parseSuited(t);
-        if (ps && (ps.rank === 2 || ps.rank === 3 || ps.rank === 7 || ps.rank === 8)) {
-          // Keep 2/3 or 7/8 only if they connect toward a 123 or 789 terminal chow
-          const base = ps.suitIndex * 9;
-          const hasTermNeighbor =
-            ps.rank <= 3 ? counts[base]! > 0 : counts[base + 8]! > 0;
-          return (hasTermNeighbor ? 6.5 : 1.5) + baseKeepScore(i) * 0.4;
-        }
-        // 4, 5, 6 middle tiles can NEVER fit 帶么 -> swap them out first!
-        return -10 + baseKeepScore(i) * 0.25;
-      },
-      bonusKept: (keptCounts, keptTiles) => {
+      defensiveSpreadWeight: 0.85 * attackScale,
+      scoreKept: (kept, isFinal) => {
         let keptMid = 0;
         let keptTermHonor = 0;
-        for (const t of keptTiles) {
-          if (isTerminalOrHonor(t)) keptTermHonor++;
+        for (let i = 0; i < 34; i++) {
+          const c = kept[i]!;
+          if (c === 0) continue;
+          if (i >= 27) keptTermHonor += c;
           else {
-            const ps = parseSuited(t);
-            if (ps && ps.rank >= 4 && ps.rank <= 6) keptMid++;
+            const r = i % 9;
+            if (r === 0 || r === 8) keptTermHonor += c;
+            else if (r >= 3 && r <= 5) keptMid += c;
           }
         }
-        if (keptMid > 1 || keptTermHonor < 7) return -25;
-        const sh = standardShanten16(keptCounts, 0);
-        return (10 - sh) * 2.5 + (keptMid === 0 ? 6.0 : 2.0) + (keptTermHonor >= 9 ? 2.0 : 0);
+        if (isFinal && (keptMid > 1 || keptTermHonor < 7)) return -30;
+        const sh = standardShanten16(kept, 0);
+        const shape = computeShapeQualityFromCounts(kept, myWindIdx, roundWindIdx);
+        return (
+          (10 - sh) * 5.8 +
+          shape * 0.6 -
+          keptMid * 4.5 +
+          (keptMid === 0 ? 8.5 : 0) +
+          (keptTermHonor >= 7 ? 3.5 : -10)
+        );
       },
     });
   }
 
   // 3. 混一色 (30) & 清一色 (80) — ONLY when hand is ALREADY a monster flush skeleton!
-  for (const suit of ['wan', 'tong', 'suo'] as const) {
+  for (let sIdx = 0; sIdx < 3; sIdx++) {
+    const suit = (['wan', 'tong', 'suo'] as const)[sIdx]!;
     let rawInSuit = 0;
     let rawHonors = 0;
-    for (const t of concealed16) {
-      const ps = parseSuited(t);
-      if (ps?.suit === suit) rawInSuit++;
-      else if (isHonorTile(t)) rawHonors++;
-    }
+    for (let r = 0; r < 9; r++) rawInSuit += counts[sIdx * 9 + r]!;
+    for (let i = 27; i < 34; i++) rawHonors += counts[i]!;
 
     if (rawInSuit >= 8 && rawInSuit + rawHonors >= 11) {
       strategies.push({
         label: `${suitZh[suit]}混一色大牌路線`,
-        defensiveSpreadWeight: 0.45,
-        scoreTileKeep: (i) => {
-          const t = concealed16[i]!;
-          const ps = parseSuited(t);
-          if (ps && ps.suit === suit) return 11 + baseKeepScore(i);
-          if (isHonorTile(t)) return 7.5 + baseKeepScore(i);
-          return -10 + baseKeepScore(i) * 0.25;
-        },
-        bonusKept: (keptCounts, keptTiles) => {
+        defensiveSpreadWeight: 0.45 * attackScale,
+        scoreKept: (kept, isFinal) => {
           let offSuit = 0;
-          for (const t of keptTiles) {
-            const ps = parseSuited(t);
-            if (ps && ps.suit !== suit) offSuit++;
+          for (let s = 0; s < 3; s++) {
+            if (s === sIdx) continue;
+            for (let r = 0; r < 9; r++) offSuit += kept[s * 9 + r]!;
           }
-          if (offSuit > 1) return -25;
-          const sh = standardShanten16(keptCounts, 0);
-          return (10 - sh) * 2.3 + (offSuit === 0 ? 7.5 : 2.5);
+          if (isFinal && offSuit > 1) return -30;
+          const sh = standardShanten16(kept, 0);
+          const shape = computeShapeQualityFromCounts(kept, myWindIdx, roundWindIdx);
+          return (
+            (10 - sh) * 5.8 +
+            shape * 0.6 -
+            offSuit * 5.0 +
+            (offSuit === 0 ? 11.0 : offSuit === 1 ? 3.0 : -12)
+          );
         },
       });
     }
@@ -1416,126 +1437,93 @@ export function recommendSwapTiles(params: {
     if (rawInSuit >= 10) {
       strategies.push({
         label: `${suitZh[suit]}清一色大牌路線`,
-        defensiveSpreadWeight: 0.35,
-        scoreTileKeep: (i) => {
-          const t = concealed16[i]!;
-          const ps = parseSuited(t);
-          if (ps && ps.suit === suit) return 13 + baseKeepScore(i);
-          return -12 + baseKeepScore(i) * 0.2;
-        },
-        bonusKept: (keptCounts, keptTiles) => {
+        defensiveSpreadWeight: 0.35 * attackScale,
+        scoreKept: (kept, isFinal) => {
           let off = 0;
-          for (const t of keptTiles) {
-            const ps = parseSuited(t);
-            if (!ps || ps.suit !== suit) off++;
+          for (let s = 0; s < 3; s++) {
+            if (s === sIdx) continue;
+            for (let r = 0; r < 9; r++) off += kept[s * 9 + r]!;
           }
-          if (off > 1) return -25;
-          const sh = standardShanten16(keptCounts, 0);
-          return (10 - sh) * 2.4 + (off === 0 ? 11.0 : 4.5);
+          for (let i = 27; i < 34; i++) off += kept[i]!;
+          if (isFinal && off > 1) return -30;
+          const sh = standardShanten16(kept, 0);
+          const shape = computeShapeQualityFromCounts(kept, myWindIdx, roundWindIdx);
+          return (
+            (10 - sh) * 6.0 +
+            shape * 0.6 -
+            off * 5.5 +
+            (off === 0 ? 14.5 : off === 1 ? 4.5 : -15)
+          );
         },
       });
     }
   }
 
+  interface BeamNode {
+    kept: Uint8Array;
+    out: Uint8Array;
+    score: number;
+  }
+
+  const encodeOutKey = (out: Uint8Array): string => {
+    let key = '';
+    for (let i = 0; i < 34; i++) {
+      const c = out[i]!;
+      if (c > 0) key += `${i}:${c},`;
+    }
+    return key;
+  };
+
+  const BEAM_WIDTH = 10;
   let bestScore = -Infinity;
-  let bestIndices: number[] = [];
+  let bestOut: Uint8Array = new Uint8Array(34);
   let bestLabel = strategies[0]!.label;
 
   for (const strat of strategies) {
-    // Greedily pick k tiles to swap out so each pick balances attack & defense across suits, 么九/字, and 中張!
-    const pickedIndices: number[] = [];
-    const pickedSet = new Set<number>();
-    const outSuitCounts: Record<Suit, number> = { wan: 0, tong: 0, suo: 0 };
-    const outTileCounts = new Uint8Array(34);
-    let outTermHonorCount = 0;
-    let outMid456Count = 0;
+    let beam: BeamNode[] = [{ kept: counts.slice(), out: new Uint8Array(34), score: 0 }];
 
     for (let step = 0; step < k; step++) {
-      let bestIdx = -1;
-      let lowestKeepCost = Infinity;
+      const isFinal = step === k - 1;
+      const nextMap = new Map<string, BeamNode>();
 
-      for (let i = 0; i < concealed16.length; i++) {
-        if (pickedSet.has(i)) continue;
-        let cost = strat.scoreTileKeep(i);
-        const t = concealed16[i]!;
-        const tIdx = tileToIndex(t);
-        const ps = parseSuited(t);
+      for (const node of beam) {
+        for (let tIdx = 0; tIdx < 34; tIdx++) {
+          if (node.kept[tIdx] === 0) continue;
+          const nextOut = node.out.slice();
+          nextOut[tIdx]!++;
+          const key = encodeOutKey(nextOut);
+          if (nextMap.has(key)) continue;
 
-        if (strat.defensiveSpreadWeight > 0) {
-          const w = strat.defensiveSpreadWeight;
-          // Strongly discourage passing a pair (2+ identical tiles) to an opponent
-          if (outTileCounts[tIdx]! >= 1) cost += 4.5 * w;
-          if (ps) {
-            // Discourage passing 3+ tiles of the same suit (aim for 1-2 per suit!)
-            if (outSuitCounts[ps.suit] >= 2) cost += 3.8 * w * (outSuitCounts[ps.suit] - 1);
-            // Discourage passing connected 搭子 (adjacent ranks in same suit)
-            const base = ps.suitIndex * 9;
-            const r = ps.rank - 1;
-            if ((r > 0 && outTileCounts[base + r - 1]! > 0) || (r < 8 && outTileCounts[base + r + 1]! > 0)) {
-              cost += 3.0 * w;
-            }
-            // Discourage dumping 3+ middle 4/5/6 tiles together (don't feed 斷么九/平胡 unless committing to 帶么)
-            if (ps.rank >= 4 && ps.rank <= 6 && outMid456Count >= 2) {
-              cost += 2.2 * w * (outMid456Count - 1);
-            }
-          }
-          // Balance 么九/字 vs 中張: avoid dumping 4+ pure 1/9/honors in one go if isolated middle tiles exist (don't feed 帶么/十三么)
-          if (isTerminalOrHonor(t) && outTermHonorCount >= 3) {
-            cost += 2.4 * w * (outTermHonorCount - 2);
-          }
-        }
-
-        if (cost < lowestKeepCost) {
-          lowestKeepCost = cost;
-          bestIdx = i;
+          const nextKept = node.kept.slice();
+          nextKept[tIdx]!--;
+          const score =
+            strat.scoreKept(nextKept, isFinal) -
+            computeFeedPenalty(nextOut) * strat.defensiveSpreadWeight;
+          nextMap.set(key, { kept: nextKept, out: nextOut, score });
         }
       }
 
-      if (bestIdx >= 0) {
-        pickedIndices.push(bestIdx);
-        pickedSet.add(bestIdx);
-        const t = concealed16[bestIdx]!;
-        outTileCounts[tileToIndex(t)]!++;
-        if (isTerminalOrHonor(t)) outTermHonorCount++;
-        const ps = parseSuited(t);
-        if (ps) {
-          outSuitCounts[ps.suit]++;
-          if (ps.rank >= 4 && ps.rank <= 6) outMid456Count++;
-        }
-      }
+      const nextNodes = Array.from(nextMap.values());
+      nextNodes.sort((a, b) => b.score - a.score);
+      beam = nextNodes.slice(0, BEAM_WIDTH);
     }
 
-    const keptTiles: StandardTileId[] = [];
-    for (let i = 0; i < concealed16.length; i++) {
-      if (!pickedSet.has(i)) keptTiles.push(concealed16[i]!);
-    }
-
-    const keptCounts = countsFromIds(keptTiles);
-    let score = strat.bonusKept(keptCounts, keptTiles);
-
-    // Final defensive passing penalty (feeding pairs / connected 搭子 / 3+ same suit / extreme 么九 or 中張 dump)
-    let feedPenalty = 0;
-    for (const s of ['wan', 'tong', 'suo'] as const) {
-      if (outSuitCounts[s] >= 3) feedPenalty += (outSuitCounts[s] - 2) * 2.4;
-    }
-    for (let i = 0; i < 34; i++) {
-      if (outTileCounts[i]! >= 2) feedPenalty += 3.5;
-    }
-    for (let s = 0; s < 3; s++) {
-      for (let r = 0; r < 8; r++) {
-        if (outTileCounts[s * 9 + r]! > 0 && outTileCounts[s * 9 + r + 1]! > 0) {
-          feedPenalty += 2.2;
-        }
-      }
-    }
-    if (outTermHonorCount >= 4) feedPenalty += (outTermHonorCount - 3) * 1.2;
-    if (outMid456Count >= 3) feedPenalty += (outMid456Count - 2) * 1.2;
-    score -= feedPenalty * strat.defensiveSpreadWeight;
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestIndices = [...pickedIndices].sort((a, b) => a - b);
+    const top = beam[0];
+    if (top && top.score > bestScore) {
+      bestScore = top.score;
+      bestOut = top.out;
       bestLabel = strat.label;
+    }
+  }
+
+  // Map bestOut multiset back to concrete indices in concealed16
+  const needRemove = bestOut.slice();
+  const bestIndices: number[] = [];
+  for (let i = 0; i < concealed16.length; i++) {
+    const tIdx = tileToIndex(concealed16[i]!);
+    if (needRemove[tIdx]! > 0) {
+      bestIndices.push(i);
+      needRemove[tIdx]!--;
     }
   }
 
@@ -1544,7 +1532,7 @@ export function recommendSwapTiles(params: {
     indices: bestIndices,
     tiles: chosenTiles,
     strategyLabelZh: bestLabel,
-    reasonZh: `建議走【${bestLabel}】，散換 ${chosenTiles.map((t) => TILE_SHORT_ZH[t]).join('、')}（保留現有面子搭子並避免餵牌）`,
+    reasonZh: `建議走【${bestLabel}】，換出 ${chosenTiles.map((t) => TILE_SHORT_ZH[t]).join('、')}（保留現有面子搭子並平衡攻守）`,
   };
 }
 

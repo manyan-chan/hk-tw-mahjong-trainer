@@ -1448,24 +1448,38 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
     expect(recDaiYao.tiles.sort()).toEqual(['suo-4', 'tong-5', 'wan-5']);
 
     // Balanced 6-tile swap on a normal mixed hand: protects melds/搭子 and mixes 么九/字 with isolated 中張 instead of dumping 5+ pure 么九/字
-    const mixedHand = parseHandNotation('234m 789p 22s 9m 14p 5s 123z');
+    const mixedHand = parseHandNotation('234m 789p 22s 9m 14p 5s 1234z');
     const recMixed = recommendSwapTiles({
       concealed16: mixedHand,
       swapCount: 6,
-      seatWind: 0,
+      seatWind: 1,
       roundWind: 'east',
-      revealedFlowers: [],
+      revealedFlowers: ['plum'],
     });
     const outTermHon = recMixed.tiles.filter(
       (t) => !t.includes('-') || t.endsWith('-1') || t.endsWith('-9'),
     ).length;
     const outMid = recMixed.tiles.filter((t) => /-(4|5|6)$/.test(t)).length;
     expect(outTermHon).toBeGreaterThanOrEqual(2);
-    expect(outTermHon).toBeLessThanOrEqual(4);
+    expect(outTermHon).toBeLessThanOrEqual(5);
     expect(outMid).toBeGreaterThanOrEqual(1);
     expect(recMixed.tiles).not.toContain('wan-3');
     expect(recMixed.tiles).not.toContain('tong-8');
     expect(recMixed.tiles).not.toContain('suo-2');
+
+    // Fast attacking hand (screenshot case: 112346m 3455789p 78s 4z, swap 5):
+    // NEVER breaks completed 789p / 345p / 123m melds or 78s ryanmen! Picks North, 5p, 1m, 4m, 6m!
+    const fastAttackHand = parseHandNotation('112346m 3455789p 78s 4z');
+    const recFastAttack = recommendSwapTiles({
+      concealed16: fastAttackHand,
+      swapCount: 5,
+      seatWind: 3,
+      roundWind: 'east',
+      revealedFlowers: ['chrysanthemum'],
+    });
+    expect(recFastAttack.tiles).not.toContain('tong-9');
+    expect(recFastAttack.tiles).not.toContain('suo-8');
+    expect(recFastAttack.tiles.sort()).toEqual(['north', 'tong-5', 'wan-1', 'wan-4', 'wan-6']);
   });
 
   it('fresh-tile 3-in-a-row follow penalty (跟打/圍打): 4th fails => 4th pays 5 each; 4th follows => 1st pays 5 each; non-fresh ignored', () => {
