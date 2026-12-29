@@ -451,17 +451,30 @@ export function computeSecondOrderQuality(
     .sort((a, b) => b.remaining - a.remaining)
     .slice(0, 8);
 
+  const evalShapeShanten = (c: Uint8Array): number => {
+    switch (ukeire.bestShape) {
+      case 'ligu':
+        return liguShanten16(c, openMelds);
+      case 'shiliubuda':
+        return shiliubudaShanten16(c, openMelds);
+      case 'shisanyao':
+        return shisanyaoShanten16(c, openMelds);
+      default:
+        return standardShanten16(c, openMelds);
+    }
+  };
+
   for (const draw of topDraws) {
     const drawIdx = tileToIndex(draw.tile);
     counts[drawIdx]!++;
     visibleCounts[drawIdx]!++;
 
-    // Find best discard after drawing draw.tile (supports standard + special hand shapes)
+    // Find best discard after drawing draw.tile (supports standard + special hand shapes without extra overhead)
     let bestNextUke = 0;
     for (let d = 0; d < 34; d++) {
       if (counts[d] === 0) continue;
       counts[d]!--;
-      const shAfter = computeShanten(counts, openMelds).shanten;
+      const shAfter = evalShapeShanten(counts);
       if (shAfter === ukeire.shanten - 1) {
         let nextRem = 0;
         for (let k = 0; k < 34; k++) {
@@ -469,7 +482,7 @@ export function computeSecondOrderQuality(
           const remK = Math.max(0, 4 - visibleCounts[k]!);
           if (remK === 0) continue;
           counts[k]!++;
-          if (computeShanten(counts, openMelds).shanten < shAfter) nextRem += remK;
+          if (evalShapeShanten(counts) < shAfter) nextRem += remK;
           counts[k]!--;
         }
         if (nextRem > bestNextUke) bestNextUke = nextRem;

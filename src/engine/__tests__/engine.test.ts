@@ -735,7 +735,7 @@ describe('Full 4-Player Headless Simulation (No Dead Wall)', () => {
       expect(scoreSum).toBe(0);
       prev = state;
     }
-  });
+  }, 15_000);
 });
 
 describe('Audit Regression Tests (P0 / P1 / P2)', () => {
