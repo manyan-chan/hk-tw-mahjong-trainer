@@ -378,6 +378,37 @@ describe('Exact HK-TW PNG Scoring Sheet Verification', () => {
     });
     expect(rDwm.items.find((i) => i.id === 'da_wu_men')?.faan).toBe(15);
 
+    // 大七門 (20): 大五門 + 四季花 + 植物花 (replaces 大五門)
+    const rDqm = scoreWinningHand({
+      concealed: dwm17,
+      declaredMelds: [],
+      winningTile: 'wan-2',
+      selfDraw: false,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: false,
+      dealerStreak: 0,
+      revealedFlowers: ['spring', 'plum'],
+    });
+    expect(rDqm.items.find((i) => i.id === 'da_qi_men')?.faan).toBe(20);
+    expect(rDqm.items.find((i) => i.id === 'da_wu_men')).toBeUndefined();
+
+    // 小七門 (10): 小五門 (dragons as pair only) + 四季花 + 植物花 (replaces 小五門)
+    const xwm17 = parseHandNotation('234m 456p 678s 234p 111z 55z');
+    const rXqm = scoreWinningHand({
+      concealed: xwm17,
+      declaredMelds: [],
+      winningTile: 'red',
+      selfDraw: false,
+      seatWind: 0,
+      roundWind: 'east',
+      isDealer: false,
+      dealerStreak: 0,
+      revealedFlowers: ['summer', 'bamboo'],
+    });
+    expect(rXqm.items.find((i) => i.id === 'xiao_qi_men')?.faan).toBe(10);
+    expect(rXqm.items.find((i) => i.id === 'xiao_wu_men')).toBeUndefined();
+
     // 全將碰 (100): all 2/5/8 triplets + pair
     const qjp = parseHandNotation('222555888m 222p 555s 88s');
     const rQjp = scoreWinningHand({

@@ -28,6 +28,8 @@ import {
   isDragonTile,
   isHonorTile,
   isJiangTile,
+  isPlantTile,
+  isSeasonTile,
   isSeatFlower,
   isSuitedTile,
   isTerminal,
@@ -609,7 +611,7 @@ function scoreStandard(
     addItem(items, 'que_yi_men', '缺一門', f('que_yi_men'));
   }
 
-  // 小五門 / 大五門
+  // 小五門 / 大五門 / 小七門 (10) / 大七門 (20) — 七門額外要求同時持有四季花(春夏秋冬)與植物花(梅蘭菊竹)
   const hasWinds = allTiles.some(isWindTile);
   const hasDragons = allTiles.some(isDragonTile);
   if (suits.size === 3 && hasWinds && hasDragons) {
@@ -621,10 +623,20 @@ function scoreStandard(
       else if (isWindTile(t0)) meldCats.add('wind');
       else if (isDragonTile(t0)) meldCats.add('dragon');
     }
+    const hasBothFlowerGroups =
+      ctx.revealedFlowers.some(isSeasonTile) && ctx.revealedFlowers.some(isPlantTile);
     if (meldCats.size === 5) {
-      addItem(items, 'da_wu_men', '大五門', f('da_wu_men'));
+      if (hasBothFlowerGroups) {
+        addItem(items, 'da_qi_men', '大七門', f('da_qi_men'));
+      } else {
+        addItem(items, 'da_wu_men', '大五門', f('da_wu_men'));
+      }
     } else {
-      addItem(items, 'xiao_wu_men', '小五門', f('xiao_wu_men'));
+      if (hasBothFlowerGroups) {
+        addItem(items, 'xiao_qi_men', '小七門', f('xiao_qi_men'));
+      } else {
+        addItem(items, 'xiao_wu_men', '小五門', f('xiao_wu_men'));
+      }
     }
   }
 

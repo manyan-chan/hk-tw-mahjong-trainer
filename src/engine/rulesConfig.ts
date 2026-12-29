@@ -82,6 +82,8 @@ export const FAAN_CATALOG: readonly FaanRuleDef[] = [
   { id: 'que_yi_men', name: '缺一門', category: '胡牌組合', defaultFaan: 5, description: '只包含兩門數牌（無字牌，備註：斷么九/缺一門加計無字）' },
   { id: 'xiao_wu_men', name: '小五門', category: '胡牌組合', defaultFaan: 8, description: '同時包含萬、筒、索、風牌、三元牌五類（其中至少一類僅作眼）' },
   { id: 'da_wu_men', name: '大五門', category: '胡牌組合', defaultFaan: 15, description: '五組面子剛好涵蓋萬、筒、索、風、三元各一組' },
+  { id: 'xiao_qi_men', name: '小七門', category: '胡牌組合', defaultFaan: 10, description: '小五門再集齊四季花（春夏秋冬任一）及植物花（梅蘭菊竹任一），取代小五門' },
+  { id: 'da_qi_men', name: '大七門', category: '胡牌組合', defaultFaan: 20, description: '大五門再集齊四季花（春夏秋冬任一）及植物花（梅蘭菊竹任一），取代大五門' },
   { id: 'dui_dui_hu', name: '對對胡', category: '胡牌組合', defaultFaan: 30, description: '五組全為刻子或槓子' },
   { id: 'kan_kan_hu', name: '坎坎胡', category: '胡牌組合', defaultFaan: 120, description: '門前清全暗刻對對胡自摸（五暗刻+對對胡頂級牌型）' },
   { id: 'hun_yi_se', name: '混一色', category: '胡牌組合', defaultFaan: 30, description: '單一門數牌加字牌組成' },
