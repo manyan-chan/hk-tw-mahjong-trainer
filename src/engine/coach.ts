@@ -1301,6 +1301,56 @@ export function recommendSwapTiles(params: {
     },
   ];
 
+  // 2b. 混帶么 (20) / 全帶么 (40) / 花么九 (30+30):
+  // Real human players heavily pass 1/9 terminals & honor tiles, so keeping a strong 帶么 skeleton
+  // and dumping 4/5/6 middle tiles is a realistic high-EV swap attack direction!
+  let rawTermHonor = 0;
+  let rawDaiYaoFit = 0; // tiles that can belong to 帶么 groups: 1,2,3,7,8,9 or honors
+  for (const t of concealed16) {
+    if (isTerminalOrHonor(t)) {
+      rawTermHonor++;
+      rawDaiYaoFit++;
+    } else {
+      const ps = parseSuited(t);
+      if (ps && (ps.rank <= 3 || ps.rank >= 7)) rawDaiYaoFit++;
+    }
+  }
+  if (rawTermHonor >= 7 && rawDaiYaoFit >= 11) {
+    const hasHonorsInHand = concealed16.some(isHonorTile);
+    strategies.push({
+      label: hasHonorsInHand ? '混帶么 / 花么九路線（收1·9·字）' : '全帶么路線（收1·9）',
+      defensiveSpreadWeight: 0.85,
+      scoreTileKeep: (i) => {
+        const t = concealed16[i]!;
+        if (isTerminalOrHonor(t)) return 9.5 + baseKeepScore(i) * 0.6;
+        const ps = parseSuited(t);
+        if (ps && (ps.rank === 2 || ps.rank === 3 || ps.rank === 7 || ps.rank === 8)) {
+          // Keep 2/3 or 7/8 only if they connect toward a 123 or 789 terminal chow
+          const base = ps.suitIndex * 9;
+          const hasTermNeighbor =
+            ps.rank <= 3 ? counts[base]! > 0 : counts[base + 8]! > 0;
+          return (hasTermNeighbor ? 6.5 : 1.5) + baseKeepScore(i) * 0.4;
+        }
+        // 4, 5, 6 middle tiles can NEVER fit 帶么 -> swap them out first!
+        return -10 + baseKeepScore(i) * 0.25;
+      },
+      bonusKept: (keptCounts, keptTiles) => {
+        let keptMid = 0;
+        let keptTermHonor = 0;
+        for (const t of keptTiles) {
+          if (isTerminalOrHonor(t)) keptTermHonor++;
+          else {
+            const ps = parseSuited(t);
+            if (ps && ps.rank >= 4 && ps.rank <= 6) keptMid++;
+          }
+        }
+        if (keptMid > 1 || keptTermHonor < 6) return -25;
+        const sh = standardShanten16(keptCounts, 0);
+        return (10 - sh) * 2.5 + (keptMid === 0 ? 7.5 : 3.0) + (keptTermHonor >= 8 ? 2.5 : 0);
+      },
+    });
+  }
+
   // 3. 混一色 (30) & 清一色 (80) — ONLY when hand is ALREADY a monster flush skeleton!
   for (const suit of ['wan', 'tong', 'suo'] as const) {
     let rawInSuit = 0;
@@ -1522,6 +1572,18 @@ export function evaluateSecondSwapDecision(params: {
     !isAlreadyPureFlush &&
     ((maxSuit >= 10 && offSuitPure >= 3) || (maxSuit >= 8 && maxSuit + honorCount >= 11 && offSuitHalf >= 3));
 
+  // Check 帶么 skeleton (players heavily pass 1/9 & honors -> swapping away 4/5/6 middle tiles feeds 混帶么/全帶么/花么九!)
+  let termHonorCount = 0;
+  let middle456Count = 0;
+  for (const t of concealed16) {
+    if (isTerminalOrHonor(t)) termHonorCount++;
+    else {
+      const ps = parseSuited(t);
+      if (ps && ps.rank >= 4 && ps.rank <= 6) middle456Count++;
+    }
+  }
+  const hasDaiYaoToClean = termHonorCount >= 7 && middle456Count >= 3;
+
   const sh = shInfo.shanten;
   const shapePrefix =
     shInfo.bestShape === 'ligu'
@@ -1571,7 +1633,7 @@ export function evaluateSecondSwapDecision(params: {
     };
   }
 
-  // 4. Clean 2-shanten -> usually start immediately unless holding a monster flush with 3+ off-suit tiles to dump
+  // 4. Clean 2-shanten -> usually start immediately unless holding a monster flush or 帶么 skeleton with 3+ junk tiles to dump
   if (sh === 2) {
     if (hasFlushToClean && expendableCount >= 4) {
       return {
@@ -1582,6 +1644,17 @@ export function evaluateSecondSwapDecision(params: {
         expendableCount,
         headlineZh: '建議：再換第 2 輪（清雜色衝一色）',
         reasonZh: `雖已 2 向聽但有明顯一色骨架且尚餘 ${expendableCount} 張可換雜牌，再換一輪有機會直接成型混/清一色。`,
+      };
+    }
+    if (hasDaiYaoToClean) {
+      return {
+        shouldSwapAgain: true,
+        shanten: sh,
+        bestShape: shInfo.bestShape,
+        ukeireCount: uke.totalRemaining,
+        expendableCount,
+        headlineZh: '建議：再換第 2 輪（清中張衝帶么）',
+        reasonZh: `手握 ${termHonorCount} 張么九／字牌與 ${middle456Count} 張 4–6 中張，對手換牌多會塞 1·9 與字牌，再換清掉中張極利衝混帶么(20)／花么九(60)！`,
       };
     }
     return {

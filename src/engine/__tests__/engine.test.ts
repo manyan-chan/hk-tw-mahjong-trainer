@@ -1434,5 +1434,17 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
       concealed16: slowHand, seatWind: 0, roundWind: 'east', revealedFlowers: [],
     });
     expect(advSlow.shouldSwapAgain).toBe(true);
+
+    // 帶么 swap route: strong terminal/honor skeleton swaps away 4/5/6 middle tiles to catch incoming 1/9/honors
+    const daiYaoHand = parseHandNotation('12399m 789p 11s 556z 5m 5p 4s');
+    const recDaiYao = recommendSwapTiles({
+      concealed16: daiYaoHand,
+      swapCount: 3,
+      seatWind: 0,
+      roundWind: 'east',
+      revealedFlowers: [],
+    });
+    expect(recDaiYao.strategyLabelZh).toContain('帶么');
+    expect(recDaiYao.tiles.sort()).toEqual(['suo-4', 'tong-5', 'wan-5']);
   });
 });
