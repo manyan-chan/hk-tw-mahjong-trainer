@@ -587,22 +587,36 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
     const after16 = ctx.concealed.slice(0, idx).concat(ctx.concealed.slice(idx + 1));
 
     const uke = computeUkeire(after16, ctx.declaredMelds.length, ctx.visibleCounts);
-    const isFuritenTenpai =
+    // Per-tile Furiten (HK-TW): previously discarded wait tiles cannot be won on (neither Ron nor self-draw),
+    // while OTHER waits in the same hand remain legal and winnable!
+    const effectiveUkeireTiles =
+      config.strictFuriten && uke.shanten === 0
+        ? uke.improvingTiles.filter((u) => u.tile !== tile && !heroDiscardSet.has(u.tile))
+        : uke.improvingTiles;
+    const effectiveUkeireCount =
+      config.strictFuriten && uke.shanten === 0
+        ? effectiveUkeireTiles.reduce((s, u) => s + u.remaining, 0)
+        : uke.totalRemaining;
+    const isAllFuritenTenpai =
+      config.strictFuriten && uke.shanten === 0 && effectiveUkeireTiles.length === 0;
+    const hasPartialFuriten =
       config.strictFuriten &&
       uke.shanten === 0 &&
-      uke.improvingTiles.some((u) => u.tile === tile || heroDiscardSet.has(u.tile));
+      effectiveUkeireTiles.length > 0 &&
+      effectiveUkeireTiles.length < uke.improvingTiles.length;
+
     const secondOrder = computeSecondOrderQuality(after16, ctx.declaredMelds.length, ctx.visibleCounts, uke);
     const { expectedFaan: rawExpectedFaan, patterns } = estimateExpectedWinFaan(
       after16,
       ctx,
       uke.shanten,
       uke.bestShape,
-      uke.improvingTiles,
+      effectiveUkeireTiles,
     );
-    const expectedFaan = isFuritenTenpai ? 0 : rawExpectedFaan;
-    const winProb = isFuritenTenpai
+    const expectedFaan = isAllFuritenTenpai ? 0 : rawExpectedFaan;
+    const winProb = isAllFuritenTenpai
       ? 0.001
-      : estimateWinProbability(uke.shanten, uke.totalRemaining, ctx.wallRemaining);
+      : estimateWinProbability(uke.shanten, effectiveUkeireCount, ctx.wallRemaining);
     const safety = evaluateTileSafety(
       tile,
       ctx.opponents,
@@ -634,7 +648,7 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
     // 2. Shanten Progression Base: strong step per shanten so AI never backslides unless chasing big faan or folding
     // 3. Normalized Ukeire + 2nd-order + Shape Quality + Toitoi Pong Boost
     const ukeScale = [16, 32, 50, 68, 85, 100][Math.min(5, Math.max(0, uke.shanten))]!;
-    const normUke = Math.min(1.35, uke.totalRemaining / ukeScale);
+    const normUke = Math.min(1.35, effectiveUkeireCount / ukeScale);
     const norm2nd = uke.shanten >= 1 && uke.shanten <= 3 ? Math.min(1.2, secondOrder / 36) : 0;
     const shapeQuality = computeShapeQualityBonus(after16, ctx.seatWind, ctx.roundWind);
     // Rigid special shapes (十六不搭 / 十三么) at shanten >= 3 require exact missing honors/terminals and rarely complete
@@ -645,8 +659,8 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
           : 1.4
         : 0;
 
-    // Strict Furiten tenpai cannot win by Ron or self-draw -> penalize heavily so hero/bots pivot to a clean wait!
-    const furitenPenalty = isFuritenTenpai ? 12.0 : 0;
+    // If ALL wait tiles were previously discarded, tenpai cannot win -> penalize heavily so hero/bots pivot!
+    const furitenPenalty = isAllFuritenTenpai ? 12.0 : 0;
 
     const offenseEv =
       winProb * expectedFaan * style.attack +
@@ -676,17 +690,18 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
     const netEv = Number((offenseEv - defenseCost).toFixed(2));
 
     const tags: string[] = [];
-    if (isFuritenTenpai) tags.push('振聽(不可胡)');
-    else if (uke.shanten === 0) tags.push(`聽牌 (${uke.totalRemaining}張)`);
+    if (isAllFuritenTenpai) tags.push('振聽(不可胡)');
+    else if (uke.shanten === 0) tags.push(`聽牌 (${effectiveUkeireCount}張)`);
     else tags.push(`${uke.shanten}向聽 · ${uke.totalRemaining}張`);
+    if (hasPartialFuriten) tags.push('部分曾打禁胡');
     if (safety.safetyTags.length > 0) tags.push(safety.safetyTags[0]!);
     if (safety.dangerScore >= 40) tags.push(`危險度 ${safety.dangerScore}%`);
 
     let reasonZh = '';
-    if (isFuritenTenpai) {
-      reasonZh = `切 ${TILE_SHORT_ZH[tile]} 會陷入振聽（曾打過待牌，不可食胡亦不可自摸），建議改聽其他牌型`;
+    if (isAllFuritenTenpai) {
+      reasonZh = `切 ${TILE_SHORT_ZH[tile]} 所有待牌均曾打過（不可食胡亦不可自摸），建議改聽其他牌型`;
     } else if (uke.shanten === 0) {
-      reasonZh = `切 ${TILE_SHORT_ZH[tile]} 即聽牌，有效張 ${uke.totalRemaining} 枚，預期價值約 ${Math.round(expectedFaan)} 分`;
+      reasonZh = `切 ${TILE_SHORT_ZH[tile]} 即聽牌，可胡有效張 ${effectiveUkeireCount} 枚，預期價值約 ${Math.round(expectedFaan)} 分${hasPartialFuriten ? '（已扣除曾打過之禁胡待牌）' : ''}`;
     } else if (safety.dangerScore <= 12 && maxThreat >= 0.65 && uke.shanten >= 2) {
       reasonZh = `對手進攻壓力高，切 ${TILE_SHORT_ZH[tile]} 安全避銃 (${safety.safetyTags.join('、') || '低風險'})`;
     } else {
@@ -697,8 +712,8 @@ export function analyzeDiscardOptions(ctx: CoachContext): DiscardAdviceReport {
       tile,
       shanten: uke.shanten,
       bestShape: uke.bestShape,
-      ukeireCount: uke.totalRemaining,
-      ukeireTiles: uke.improvingTiles,
+      ukeireCount: effectiveUkeireCount,
+      ukeireTiles: effectiveUkeireTiles,
       secondOrderQuality: Number(secondOrder.toFixed(1)),
       expectedWinFaan: expectedFaan,
       winProbability: Number(winProb.toFixed(3)),

@@ -575,28 +575,22 @@ export function createNewHand(params?: {
   return state;
 }
 
-/** Returns true if ANY winning wait of `concealed16` + `melds` was previously discarded by this player. */
-export function isHandFuriten(
-  concealed16: readonly StandardTileId[],
-  melds: readonly Meld[],
+/** Returns true if `tile` was previously discarded by this player this hand (per-tile Furiten). */
+export function isTileFuriten(
+  tile: StandardTileId,
   discardHistory: readonly StandardTileId[],
 ): boolean {
-  if (discardHistory.length === 0) return false;
-  const waits = findWinningWaits(concealed16, melds);
-  return waits.some((w) => discardHistory.includes(w));
+  return discardHistory.includes(tile);
 }
 
-/** Returns true if `seat` holds a winning hand right now that is blocked solely by strict Furiten. */
+/** Returns true if `seat` holds a winning hand right now that is blocked because the drawn winning tile was previously discarded. */
 export function isSeatSelfDrawFuriten(state: GameState, seat: SeatIndex): boolean {
   if (!state.config.strictFuriten) return false;
   if (state.phase !== 'await_discard' || state.activeSeat !== seat || state.lastDrawSource === null) return false;
   const p = state.players[seat];
   if (!isWinningHand(p.concealed, p.melds)) return false;
   const winTile = state.lastDrawnTile ?? p.concealed[p.concealed.length - 1]!;
-  const idx = p.concealed.lastIndexOf(winTile);
-  if (idx < 0) return false;
-  const before16 = p.concealed.slice(0, idx).concat(p.concealed.slice(idx + 1));
-  return isHandFuriten(before16, p.melds, p.discardHistory);
+  return isTileFuriten(winTile, p.discardHistory);
 }
 
 /** Checks if `seat` can legally declare self-draw Hu right now. */
@@ -607,14 +601,10 @@ export function canSeatSelfDrawHu(state: GameState, seat: SeatIndex): boolean {
   // Note: 過水 (permanentlyPassedAfterTing) only bars winning off discards; self-draw stays legal.
   const p = state.players[seat];
   if (!isWinningHand(p.concealed, p.melds)) return false;
-  // Strict Furiten: if any wait tile was previously discarded by this seat, self-draw is also blocked!
+  // Per-tile Furiten (HK-TW): cannot self-draw a tile you previously discarded (other waits stay legal)
   if (state.config.strictFuriten && p.discardHistory.length > 0) {
     const winTile = state.lastDrawnTile ?? p.concealed[p.concealed.length - 1]!;
-    const idx = p.concealed.lastIndexOf(winTile);
-    if (idx >= 0) {
-      const before16 = p.concealed.slice(0, idx).concat(p.concealed.slice(idx + 1));
-      if (isHandFuriten(before16, p.melds, p.discardHistory)) return false;
-    }
+    if (isTileFuriten(winTile, p.discardHistory)) return false;
   }
   return true;
 }
@@ -623,7 +613,8 @@ function canSeatRonTile(state: GameState, seat: SeatIndex, tile: StandardTileId)
   const p = state.players[seat];
   if (p.passedWinThisTurn || p.permanentlyPassedAfterTing) return false;
   if (!isWinningHand([...p.concealed, tile], p.melds)) return false;
-  if (state.config.strictFuriten && isHandFuriten(p.concealed, p.melds, p.discardHistory)) return false;
+  // Per-tile Furiten (HK-TW): cannot Ron a specific tile you previously discarded, but CAN Ron other waits!
+  if (state.config.strictFuriten && isTileFuriten(tile, p.discardHistory)) return false;
   return true;
 }
 
@@ -663,8 +654,8 @@ export function getTingDiscardCandidates(state: GameState, seat: SeatIndex): Sta
     const after16 = p.concealed.slice(0, idx).concat(p.concealed.slice(idx + 1));
     const waits = findWinningWaits(after16, p.melds);
     if (waits.length === 0) continue;
-    // Under strictFuriten, declaring 聽牌 into a Furiten wait locks the hand with 0% chance to win
-    if (state.config.strictFuriten && waits.some((w) => w === tile || p.discardHistory.includes(w))) {
+    // Under per-tile Furiten, block declaring 聽牌 only if ALL waits were previously discarded (0 winnable waits)
+    if (state.config.strictFuriten && waits.every((w) => w === tile || p.discardHistory.includes(w))) {
       continue;
     }
     valid.push(tile);

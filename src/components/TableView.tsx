@@ -95,9 +95,11 @@ interface WaitTilePreview {
 
 interface TenpaiWaitSummary {
   waits: WaitTilePreview[];
-  totalRemaining: number;
+  totalRemaining: number; // Remaining unseen copies across WINNABLE (non-discarded) waits only
+  winnableWaitCount: number;
   isTianDiTing: boolean;
-  isFuriten: boolean;
+  hasAnyFuriten: boolean;
+  allFuriten: boolean;
 }
 
 export const TableView: React.FC<TableViewProps> = ({
@@ -231,12 +233,17 @@ export const TableView: React.FC<TableViewProps> = ({
       if (extraDiscardedTile) discardedSet.add(extraDiscardedTile);
 
       let totalRemaining = 0;
-      let isFuriten = false;
+      let winnableWaitCount = 0;
+      let hasAnyFuriten = false;
       const items: WaitTilePreview[] = waits.map((w) => {
         const remaining = Math.max(0, 4 - visibleCountsForHero[tileToIndex(w)]!);
-        totalRemaining += remaining;
         const previouslyDiscarded = config.strictFuriten && discardedSet.has(w);
-        if (previouslyDiscarded) isFuriten = true;
+        if (previouslyDiscarded) {
+          hasAnyFuriten = true;
+        } else {
+          winnableWaitCount++;
+          totalRemaining += remaining;
+        }
         const testConcealed = [...hand16, w];
         const baseCtx = {
           concealed: testConcealed,
@@ -257,7 +264,14 @@ export const TableView: React.FC<TableViewProps> = ({
         return { tile: w, remaining, ronFaan, selfDrawFaan, previouslyDiscarded };
       });
 
-      return { waits: items, totalRemaining, isTianDiTing: asTianDiTing, isFuriten };
+      return {
+        waits: items,
+        totalRemaining,
+        winnableWaitCount,
+        isTianDiTing: asTianDiTing,
+        hasAnyFuriten,
+        allFuriten: winnableWaitCount === 0,
+      };
     };
   }, [
     human.melds,
@@ -953,7 +967,7 @@ export const TableView: React.FC<TableViewProps> = ({
                   <span className="text-xs text-amber-100/85 bg-black/35 px-3 py-1 rounded-full border border-white/10">
                     {isHumanTurn
                       ? selfHuBlockedByFuriten
-                        ? '⚠️ 振聽中（曾打過待牌，無法自摸／食胡，請切牌轉聽）'
+                        ? '⚠️ 此張你曾打過（同張禁胡），無法自摸，請切牌繼續或轉聽'
                         : tingMode
                           ? '🔔 滑鼠移至高亮手牌預覽聽張，點擊即可宣告聽牌！'
                           : human.declaredTing
@@ -1010,12 +1024,16 @@ export const TableView: React.FC<TableViewProps> = ({
                           ? `未現共剩 ${activeTenpaiWaits.totalRemaining} 張`
                           : '空聽（剩 0 張）'}
                       </span>
-                      {activeTenpaiWaits.isFuriten && (
+                      {activeTenpaiWaits.allFuriten ? (
                         <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black">
-                          ⚠️ 振聽（曾打過待牌 · 不可胡／自摸）
+                          ⚠️ 全待牌曾打過（不可胡／自摸）
                         </span>
-                      )}
-                      {human.permanentlyPassedAfterTing && !activeTenpaiWaits.isFuriten && (
+                      ) : activeTenpaiWaits.hasAnyFuriten ? (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/50 text-rose-200 text-[10px] font-bold">
+                          曾打張禁胡 · 其他待牌可胡
+                        </span>
+                      ) : null}
+                      {human.permanentlyPassedAfterTing && !activeTenpaiWaits.allFuriten && (
                         <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-200 text-[10px] font-bold">
                           過水 · 僅可自摸
                         </span>
@@ -1051,7 +1069,7 @@ export const TableView: React.FC<TableViewProps> = ({
                                         : 'text-amber-200'
                                 }`}
                               >
-                                {w.previouslyDiscarded ? '曾打·振聽' : `剩 ${w.remaining} 張`}
+                                {w.previouslyDiscarded ? '曾打·禁胡' : `剩 ${w.remaining} 張`}
                               </div>
                               <div className="text-[10px] text-emerald-100/70">
                                 {w.ronFaan === w.selfDrawFaan
@@ -1077,20 +1095,22 @@ export const TableView: React.FC<TableViewProps> = ({
                         <div className="flex items-center gap-1.5">
                           <span
                             className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
-                              hoveredWaitPreview.isFuriten
+                              hoveredWaitPreview.allFuriten
                                 ? 'bg-rose-600 text-white'
                                 : tingMode
                                   ? 'bg-rose-500 text-white'
                                   : 'bg-amber-400 text-slate-950'
                             }`}
                           >
-                            {hoveredWaitPreview.isFuriten
-                              ? '⚠️ 振聽（不可胡／自摸）'
+                            {hoveredWaitPreview.allFuriten
+                              ? '⚠️ 全待牌曾打過（不可胡）'
                               : tingMode
                                 ? hoveredWaitPreview.isTianDiTing
                                   ? '天/地聽預覽 (+30番)'
                                   : '報聽預覽 (+5番)'
-                                : '聽牌預覽'}
+                                : hoveredWaitPreview.hasAnyFuriten
+                                  ? '聽牌預覽（曾打張禁胡）'
+                                  : '聽牌預覽'}
                           </span>
                           <span className="text-xs font-black text-white">
                             切 <span className="text-amber-300">{TILE_SHORT_ZH[hoveredHandTile]}</span>
@@ -1152,7 +1172,7 @@ export const TableView: React.FC<TableViewProps> = ({
                       const evInfo = coachEnabled ? evalByTile.get(tile) : undefined;
                       const previewInfo = tenpaiPreviewByDiscard.get(tile);
                       const canReachTenpai = Boolean(previewInfo);
-                      const isFuritenCut = Boolean(previewInfo?.isFuriten);
+                      const isFuritenCut = Boolean(previewInfo?.allFuriten);
                       const isTingAllowed = !tingMode || tingCandidates.includes(tile);
                       const isForbidden =
                         human.lastClaimForbiddenDiscards.includes(tile) &&

@@ -182,7 +182,7 @@ export interface RulesConfig {
   noDeadWall: boolean;
   /** Instant cash bonuses paid on table immediately */
   enableInstantCash: boolean;
-  /** Strict Furiten (嚴格振聽): if any wait tile was previously discarded by the player, cannot Ron OR self-draw */
+  /** Per-tile Furiten (打過該張禁胡): cannot Ron OR self-draw a specific tile you previously discarded (other waits remain legal) */
   strictFuriten: boolean;
   /** Minimum faan required to win (0 = any valid hand; 1-faan becomes 雞胡/鴨糊) */
   minimumFaan: number;

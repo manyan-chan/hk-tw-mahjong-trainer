@@ -1169,76 +1169,75 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
     expect(rep.bestDiscard.netEv).toBeGreaterThan(wan3.netEv + 5);
   });
 
-  it('strictFuriten: blocks BOTH Ron (any wait) and self-draw when any wait was previously discarded, and coach avoids Furiten', () => {
-    // 1. Seat 0 waits on 2m / 5m, previously discarded 2m (even if claimed later so only in discardHistory)
+  it('per-tile Furiten (HK-TW): blocks Ron & self-draw on previously discarded tile (3p) while keeping other waits (6p) legal', () => {
+    // Hold 4p 5p waiting on 3p and 6p; previously discarded 3p (NOT 6p)
     const s1 = createNewHand({ seed: 60 });
     s1.activeSeat = 2;
     s1.phase = 'await_discard';
     s1.players[0].melds = [];
-    s1.players[0].concealed = parseHandNotation('34m 123p 456p 789s 123s 88p');
-    s1.players[0].discardHistory = ['wan-2']; // 2m was discarded earlier!
+    s1.players[0].concealed = parseHandNotation('45p 123m 456m 789s 123s 88m');
+    s1.players[0].discardHistory = ['tong-3'];
     s1.players[2].melds = [];
-    s1.players[2].concealed = parseHandNotation('5m 13579p 2468s 1234567z').slice(0, 17);
+    s1.players[2].concealed = parseHandNotation('36p 13579m 2468s 123456z').slice(0, 17);
     s1.players[1].concealed = parseHandNotation('13579m 2468p 1357s 123z');
     s1.players[3].concealed = parseHandNotation('13579m 2468p 1357s 234z');
 
-    // Seat 2 discards 5m (the OTHER wait tile!) -> Seat 0 MUST NOT be offered Ron because 2m is in discardHistory (Full Furiten)!
-    const afterRonTest = executeDiscard(s1, 2, 'wan-5', false);
-    expect(afterRonTest.pendingClaim?.canHu ?? false).toBe(false);
+    // 1. Opponent discards 3p -> Seat 0 CANNOT Ron 3p!
+    const after3p = executeDiscard(s1, 2, 'tong-3', false);
+    expect(after3p.pendingClaim?.canHu ?? false).toBe(false);
 
-    // 2. Self-draw is ALSO blocked while Furiten!
+    // 2. Opponent discards 6p -> Seat 0 CAN still Ron 6p!
+    const after6p = executeDiscard(s1, 2, 'tong-6', false);
+    expect(after6p.phase).toBe('await_claim');
+    expect(after6p.pendingClaim?.canHu).toBe(true);
+
+    // 3. Self-draw 3p -> blocked; Self-draw 6p -> legal!
     const s2 = createNewHand({ seed: 61 });
     s2.activeSeat = 0;
     s2.phase = 'await_discard';
     s2.lastDrawSource = 'wall';
-    s2.lastDrawnTile = 'wan-5';
+    s2.lastDrawnTile = 'tong-3';
     s2.players[0].melds = [];
-    s2.players[0].concealed = parseHandNotation('345m 123p 456p 789s 123s 88p');
-    s2.players[0].discardHistory = ['wan-2'];
+    s2.players[0].concealed = parseHandNotation('345p 123m 456m 789s 123s 88m');
+    s2.players[0].discardHistory = ['tong-3'];
     expect(canSeatSelfDrawHu(s2, 0)).toBe(false);
     expect(isSeatSelfDrawFuriten(s2, 0)).toBe(true);
     expect(executeSelfDrawHu(s2, 0)).toBe(s2);
 
-    // 3. Changing wait so NO wait is in discardHistory re-enables self-draw!
-    s2.players[0].discardHistory = ['suo-9']; // not a wait
+    s2.lastDrawnTile = 'tong-6';
+    s2.players[0].concealed = parseHandNotation('456p 123m 456m 789s 123s 88m');
     expect(canSeatSelfDrawHu(s2, 0)).toBe(true);
+    expect(isSeatSelfDrawFuriten(s2, 0)).toBe(false);
 
-    // 4. getTingDiscardCandidates excludes discards that leave a Furiten wait
+    // 4. getTingDiscardCandidates allows Ting if 6p is still winnable, blocks Ting if BOTH 3p and 6p were discarded
     const s3 = createNewHand({ seed: 62 });
     s3.activeSeat = 0;
     s3.phase = 'await_discard';
     s3.players[0].melds = [];
-    s3.players[0].concealed = parseHandNotation('34m 123p 456p 789s 123s 88p 9s');
-    s3.players[0].discardHistory = ['wan-2'];
+    s3.players[0].concealed = parseHandNotation('45p 123m 456m 789s 123s 88m 9s');
+    s3.players[0].discardHistory = ['tong-3'];
+    expect(getTingDiscardCandidates(s3, 0)).toContain('suo-9');
+    s3.players[0].discardHistory = ['tong-3', 'tong-6'];
     expect(getTingDiscardCandidates(s3, 0)).not.toContain('suo-9');
 
-    // 5. Coach avoids discarding into a Furiten tenpai when a clean pivot exists
-    const handCoach = parseHandNotation('3456m 123p 456p 789s 23s 88p');
-    const visCoach = countsFromIds(handCoach);
-    const rep = analyzeDiscardOptions({
-      heroSeat: 0,
-      seatWind: 0,
-      roundWind: 'east',
-      isDealer: false,
-      dealerStreak: 0,
-      concealed: handCoach,
-      declaredMelds: [],
-      revealedFlowers: [],
-      heroDiscards: ['suo-1'], // Cutting 3m or 6m leaves 23s waiting on 1s/4s -> FURITEN!
+    // 5. Coach counts ONLY non-discarded wait (6p) in ukeireCount, and flags 100%-discarded wait as 振聽(不可胡)
+    const handCoach = parseHandNotation('45p 123m 456m 789s 123s 88m 9s');
+    const visCoach = countsFromIds([...handCoach, 'tong-3']);
+    const repPartial = analyzeDiscardOptions({
+      heroSeat: 0, seatWind: 0, roundWind: 'east', isDealer: false, dealerStreak: 0,
+      concealed: handCoach, declaredMelds: [], revealedFlowers: [],
+      heroDiscards: ['tong-3'],
       declaredTing: false,
       opponents: [
         { seat: 1, name: '下家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
         { seat: 2, name: '對家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
         { seat: 3, name: '上家', melds: [], discards: [], declaredTing: false, tingDiscardIndex: -1, flowerCount: 0, isDealer: false, dealerStreak: 0 },
       ],
-      laDebts: [],
-      wallRemaining: 40,
-      totalTableDiscards: 18,
-      visibleCounts: visCoach,
+      laDebts: [], wallRemaining: 40, totalTableDiscards: 18, visibleCounts: visCoach,
     });
-    const wan3Eval = rep.candidates.find((c) => c.tile === 'wan-3')!;
-    expect(wan3Eval.tags).toContain('振聽(不可胡)');
-    expect(rep.bestDiscard.tile).not.toBe('wan-3');
-    expect(rep.bestDiscard.tile).not.toBe('wan-6');
+    const suo9Partial = repPartial.candidates.find((c) => c.tile === 'suo-9')!;
+    expect(suo9Partial.ukeireTiles.map((u) => u.tile)).toEqual(['tong-6']);
+    expect(suo9Partial.ukeireCount).toBe(4);
+    expect(suo9Partial.tags).toContain('部分曾打禁胡');
   });
 });

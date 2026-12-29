@@ -173,10 +173,10 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
             }`}
           >
             <div className="font-bold text-white mb-0.5">
-              嚴格振聽禁胡：{config.strictFuriten ? '開啟' : '關閉'}
+              打過同張禁胡：{config.strictFuriten ? '開啟' : '關閉'}
             </div>
             <div className="text-[11px] text-emerald-200/70">
-              只要任何一張待牌曾打過，不可食出沖亦不可自摸（須轉聽）
+              曾打過之該張牌不可食出沖亦不可自摸，其他未打過待牌仍可胡
             </div>
           </button>
         </div>
