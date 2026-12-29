@@ -174,6 +174,7 @@ export default function App() {
         {activeTab === 'table' && (
           <TableView
             config={config}
+            onChangeConfig={handleChangeConfig}
             gameState={gameState}
             setGameState={setGameState}
             onOpenReplay={() => setActiveTab('replay')}

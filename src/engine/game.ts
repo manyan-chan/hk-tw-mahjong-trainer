@@ -12,6 +12,7 @@ import {
   analyzeCallOptions,
   analyzeDiscardOptions,
   gradeEvLoss,
+  recommendSwapTiles,
   type BotStyle,
   type CallOption,
   type CoachContext,
@@ -23,6 +24,7 @@ import {
   isWinningHand,
   type Meld,
 } from './handDecomposer';
+import { computeShanten } from './shanten';
 import {
   DEFAULT_RULES_CONFIG,
   getFaanValue,
@@ -55,9 +57,33 @@ import {
 } from './tiles';
 
 export type GamePhase =
+  | 'await_swap' // pre-turn tile swap phase (dice roll -> swap 3/4/5/6 tiles, random partner, max 2 swaps)
   | 'await_discard' // activeSeat has 17 tiles (minus melds) and must discard (or self-draw win / an-kong / add-kong / ting)
   | 'await_claim' // someone discarded; waiting for human (seat 0) to decide Hu/Pung/Kong/Chow/Pass
   | 'hand_over'; // hand ended by Win, Flower Win, or Exhaustive Draw (流局)
+
+export type SwapDirection = 'clockwise' | 'counterclockwise' | 'across';
+
+export interface SwapHistoryEntry {
+  round: number; // 1 or 2
+  diceRoll: number; // 1..6
+  swapCount: number; // 1-3 => 3, 4 => 4, 5 => 5, 6 => 6
+  direction: SwapDirection;
+  humanGave: StandardTileId[];
+  humanReceived: StandardTileId[];
+  receivedFromSeat: SeatIndex;
+  gaveToSeat: SeatIndex;
+}
+
+export interface SwapPhaseState {
+  step: 'selecting' | 'between_swaps';
+  round: number; // 1 or 2
+  maxSwaps: number; // 2
+  diceRoll: number; // 1..6
+  swapCount: number; // 3..6
+  direction: SwapDirection;
+  history: SwapHistoryEntry[];
+}
 
 export interface PlayerState {
   seat: SeatIndex;
@@ -139,6 +165,8 @@ export interface GameState {
   discardsAfterTing: StandardTileId[];
   pendingClaim: PendingClaimPrompt | null;
   pendingFlowerWin: PendingFlowerWin | null;
+  swapState: SwapPhaseState | null;
+  lastReceivedSwapTiles: StandardTileId[];
   laDebts: LaDebt[];
   logs: TableLogEntry[];
   nextLogId: number;
@@ -246,6 +274,17 @@ function cloneState(state: GameState): GameState {
         }
       : null,
     pendingFlowerWin: state.pendingFlowerWin ? { ...state.pendingFlowerWin } : null,
+    swapState: state.swapState
+      ? {
+          ...state.swapState,
+          history: state.swapState.history.map((h) => ({
+            ...h,
+            humanGave: [...h.humanGave],
+            humanReceived: [...h.humanReceived],
+          })),
+        }
+      : null,
+    lastReceivedSwapTiles: [...state.lastReceivedSwapTiles],
   };
 }
 
@@ -516,6 +555,8 @@ export function createNewHand(params?: {
     discardsAfterTing: [],
     pendingClaim: null,
     pendingFlowerWin: null,
+    swapState: null,
+    lastReceivedSwapTiles: [],
     laDebts,
     logs: [],
     nextLogId: 1,
@@ -567,12 +608,230 @@ export function createNewHand(params?: {
     }
   }
 
+  // Pre-hand Tile Swap phase (換牌制: roll die 1-3 => 3 tiles, 4/5/6 => 4/5/6 tiles, random partner, max 2 swaps)
+  if (config.enableTileSwap) {
+    const roll = rollSwapParameters(seed, 1);
+    state.phase = 'await_swap';
+    state.swapState = {
+      step: 'selecting',
+      round: 1,
+      maxSwaps: 2,
+      diceRoll: roll.diceRoll,
+      swapCount: roll.swapCount,
+      direction: roll.direction,
+      history: [],
+    };
+    pushLog(
+      state,
+      `🎲 換牌第 1 輪：擲出 ${roll.diceRoll} 點，各家選定 ${roll.swapCount} 張牌（隨機對象交換，最多 2 次）`,
+      'action',
+    );
+    return state;
+  }
+
   // Dealer draws 17th tile!
   const drawRes = drawWithFlowerReplacement(state, dealerSeat, false, 'wall');
   if (drawRes.endedByFlowerWin) return state;
   state.lastDrawSource = 'deal';
 
   return state;
+}
+
+function rollSwapParameters(seed: number, round: number): {
+  diceRoll: number;
+  swapCount: number;
+  direction: SwapDirection;
+} {
+  const rng = createRng((seed ^ Math.imul(round + 7, 2654435761)) >>> 0);
+  const diceRoll = 1 + Math.floor(rng() * 6);
+  const swapCount = diceRoll <= 3 ? 3 : diceRoll;
+  const dirs: readonly SwapDirection[] = ['clockwise', 'counterclockwise', 'across'];
+  const direction = dirs[Math.floor(rng() * 3)]!;
+  return { diceRoll, swapCount, direction };
+}
+
+function swapTargetSeat(from: SeatIndex, direction: SwapDirection): SeatIndex {
+  if (direction === 'clockwise') return ((from + 1) % 4) as SeatIndex;
+  if (direction === 'counterclockwise') return ((from + 3) % 4) as SeatIndex;
+  return ((from + 2) % 4) as SeatIndex;
+}
+
+function swapSourceSeat(to: SeatIndex, direction: SwapDirection): SeatIndex {
+  if (direction === 'clockwise') return ((to + 3) % 4) as SeatIndex;
+  if (direction === 'counterclockwise') return ((to + 1) % 4) as SeatIndex;
+  return ((to + 2) % 4) as SeatIndex;
+}
+
+function completeSwapAndStartPlay(state: GameState): GameState {
+  state.swapState = null;
+  const drawRes = drawWithFlowerReplacement(state, state.dealerSeat, false, 'wall');
+  if (drawRes.endedByFlowerWin) return state;
+  if (!drawRes.tile) return finalizeDraw(state);
+  state.lastDrawSource = 'deal';
+  state.phase = 'await_discard';
+  state.activeSeat = state.dealerSeat;
+  pushLog(state, `🀄 換牌結束，由莊家 ${state.players[state.dealerSeat].name} 摸第 17 張開局！`, 'info');
+  return state;
+}
+
+/**
+ * Executes one swap round: human provides exact indices of `swapCount` tiles in `players[0].concealed`,
+ * AI bots pick their optimal `swapCount` tiles via `recommendSwapTiles`, and tiles are exchanged simultaneously!
+ */
+export function executeTileSwap(prevState: GameState, humanTileIndices: readonly number[]): GameState {
+  if (prevState.phase !== 'await_swap' || !prevState.swapState || prevState.swapState.step !== 'selecting') {
+    return prevState;
+  }
+  const { swapCount, direction, round, maxSwaps, diceRoll } = prevState.swapState;
+  const uniqueHumanIndices = [...new Set(humanTileIndices)].filter(
+    (idx) => Number.isInteger(idx) && idx >= 0 && idx < prevState.players[0].concealed.length,
+  );
+  if (uniqueHumanIndices.length !== swapCount) return prevState;
+
+  const state = cloneState(prevState);
+  const outgoing: [StandardTileId[], StandardTileId[], StandardTileId[], StandardTileId[]] = [[], [], [], []];
+
+  // Collect outgoing tiles for every seat
+  for (let s = 0 as SeatIndex; s < 4; s = (s + 1) as SeatIndex) {
+    const p = state.players[s];
+    let chosenIndices: number[];
+    if (s === 0) {
+      chosenIndices = uniqueHumanIndices;
+    } else {
+      const rec = recommendSwapTiles({
+        concealed16: p.concealed,
+        swapCount,
+        seatWind: seatWindOf(s, state.dealerSeat),
+        roundWind: roundWindTile(state.roundWindIndex),
+        revealedFlowers: p.flowers,
+      });
+      chosenIndices = rec.indices;
+    }
+    const idxSet = new Set(chosenIndices);
+    const kept: StandardTileId[] = [];
+    const gave: StandardTileId[] = [];
+    for (let i = 0; i < p.concealed.length; i++) {
+      if (idxSet.has(i)) gave.push(p.concealed[i]!);
+      else kept.push(p.concealed[i]!);
+    }
+    p.concealed = kept;
+    outgoing[s] = gave;
+  }
+
+  // Deliver tiles simultaneously according to random swap direction
+  for (let s = 0 as SeatIndex; s < 4; s = (s + 1) as SeatIndex) {
+    const src = swapSourceSeat(s, direction);
+    state.players[s].concealed = sortTileIds([...state.players[s].concealed, ...outgoing[src]]);
+  }
+
+  const receivedFromSeat = swapSourceSeat(0, direction);
+  const gaveToSeat = swapTargetSeat(0, direction);
+  const humanGave = sortTileIds(outgoing[0]);
+  const humanReceived = sortTileIds(outgoing[receivedFromSeat]);
+
+  state.lastReceivedSwapTiles = humanReceived;
+  state.swapState!.history.push({
+    round,
+    diceRoll,
+    swapCount,
+    direction,
+    humanGave,
+    humanReceived,
+    receivedFromSeat,
+    gaveToSeat,
+  });
+
+  const dirZh = direction === 'clockwise' ? '順時針' : direction === 'counterclockwise' ? '逆時針' : '對家互換';
+  pushLog(
+    state,
+    `🔄 完成第 ${round} 輪換牌（${dirZh}）：你把 ${humanGave.map((t) => TILE_SHORT_ZH[t]).join(' ')} 給 ${state.players[gaveToSeat].name}，收到 ${state.players[receivedFromSeat].name} 的 ${humanReceived.map((t) => TILE_SHORT_ZH[t]).join(' ')}`,
+    'action',
+  );
+
+  if (round >= maxSwaps) {
+    return completeSwapAndStartPlay(state);
+  }
+
+  // Round 1 finished! Second swap is decided by 莊家 (dealerSeat).
+  if (state.dealerSeat === 0) {
+    // Human is 莊家 -> pause in 'between_swaps' so human decides whether to trigger Swap 2
+    state.swapState!.step = 'between_swaps';
+    return state;
+  }
+
+  // Bot is 莊家 -> evaluate dealer's post-swap hand to decide whether to trigger Swap 2
+  const dealer = state.players[state.dealerSeat];
+  const dealerSh = computeShanten(dealer.concealed, 0);
+  const botWantsSecondSwap =
+    dealerSh.shanten >= 3 ||
+    (dealerSh.shanten === 2 && dealerSh.standard >= 3);
+
+  if (botWantsSecondSwap) {
+    const nextRound = round + 1;
+    const roll = rollSwapParameters(state.seed, nextRound);
+    state.swapState = {
+      ...state.swapState!,
+      step: 'selecting',
+      round: nextRound,
+      diceRoll: roll.diceRoll,
+      swapCount: roll.swapCount,
+      direction: roll.direction,
+    };
+    pushLog(
+      state,
+      `🎲 莊家 ${dealer.name} 決定進行第 2 輪換牌！擲出 ${roll.diceRoll} 點，各家再換 ${roll.swapCount} 張`,
+      'alert',
+    );
+    return state;
+  }
+
+  pushLog(state, `🀄 莊家 ${dealer.name} 決定不再換牌，直接開局！`, 'info');
+  return completeSwapAndStartPlay(state);
+}
+
+/** Rolls the dice for Swap Round 2 (when human is 莊家 and chooses to swap a second time). */
+export function startNextSwapRound(prevState: GameState): GameState {
+  if (
+    prevState.phase !== 'await_swap' ||
+    !prevState.swapState ||
+    prevState.swapState.step !== 'between_swaps' ||
+    prevState.dealerSeat !== 0 ||
+    prevState.swapState.round >= prevState.swapState.maxSwaps
+  ) {
+    return prevState;
+  }
+  const state = cloneState(prevState);
+  const nextRound = state.swapState!.round + 1;
+  const roll = rollSwapParameters(state.seed, nextRound);
+  state.swapState = {
+    ...state.swapState!,
+    step: 'selecting',
+    round: nextRound,
+    diceRoll: roll.diceRoll,
+    swapCount: roll.swapCount,
+    direction: roll.direction,
+  };
+  pushLog(
+    state,
+    `🎲 莊家決定進行第 ${nextRound} 輪換牌！擲出 ${roll.diceRoll} 點，各家選定 ${roll.swapCount} 張牌（隨機對象交換）`,
+    'action',
+  );
+  return state;
+}
+
+/** Ends the swap phase when 莊家 declines Swap Round 2, letting the dealer draw the 17th tile. */
+export function finishSwapPhase(prevState: GameState): GameState {
+  if (
+    prevState.phase !== 'await_swap' ||
+    !prevState.swapState ||
+    prevState.swapState.step !== 'between_swaps' ||
+    prevState.dealerSeat !== 0
+  ) {
+    return prevState;
+  }
+  const state = cloneState(prevState);
+  pushLog(state, `🀄 莊家 ${state.players[0].name} 決定不再換牌，直接開局！`, 'info');
+  return completeSwapAndStartPlay(state);
 }
 
 /** Returns true if `tile` was previously discarded by this player this hand (per-tile Furiten). */

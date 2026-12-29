@@ -11,9 +11,11 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeftRight,
   BellRing,
   ChevronDown,
   ChevronUp,
+  Dices,
   Eye,
   EyeOff,
   FastForward,
@@ -29,6 +31,7 @@ import {
   analyzeCallOptions,
   analyzeDiscardOptions,
   computeAccuracyScore,
+  recommendSwapTiles,
   type CallOption,
 } from '../engine/coach';
 import {
@@ -39,12 +42,15 @@ import {
   executeDiscard,
   executeSelfDrawHu,
   executeSelfKong,
+  executeTileSwap,
+  finishSwapPhase,
   getSelfKongOptions,
   getTingDiscardCandidates,
   isSeatSelfDrawFuriten,
   resolveHumanClaim,
   roundWindTile,
   seatWindOf,
+  startNextSwapRound,
   stepBotTurn,
   type GameState,
   type PlayerState,
@@ -65,6 +71,7 @@ import { MahjongTile } from './MahjongTile';
 
 interface TableViewProps {
   config: RulesConfig;
+  onChangeConfig?: (next: RulesConfig) => void;
   gameState: GameState;
   setGameState: React.Dispatch<React.SetStateAction<GameState>>;
   onOpenReplay: () => void;
@@ -104,6 +111,7 @@ interface TenpaiWaitSummary {
 
 export const TableView: React.FC<TableViewProps> = ({
   config,
+  onChangeConfig,
   gameState,
   setGameState,
   onOpenReplay,
@@ -114,6 +122,7 @@ export const TableView: React.FC<TableViewProps> = ({
   const [tingMode, setTingMode] = useState(false);
   const [hoveredCoachTile, setHoveredCoachTile] = useState<StandardTileId | null>(null);
   const [hoveredHandTile, setHoveredHandTile] = useState<StandardTileId | null>(null);
+  const [selectedSwapIndices, setSelectedSwapIndices] = useState<number[]>([]);
   const [waitsPanelCollapsed, setWaitsPanelCollapsed] = useState(false);
   const [botSpeedMs, setBotSpeedMs] = useState<number>(360);
   const [notifiedHandNumber, setNotifiedHandNumber] = useState<number>(0);
@@ -134,6 +143,10 @@ export const TableView: React.FC<TableViewProps> = ({
   useEffect(() => {
     setHoveredHandTile(null);
   }, [gameState.turnNumber, gameState.phase, gameState.handNumber]);
+
+  useEffect(() => {
+    setSelectedSwapIndices([]);
+  }, [gameState.handNumber, gameState.phase, gameState.swapState?.round, gameState.swapState?.step]);
 
   // Notify parent when hand ends so replay history is archived
   useEffect(() => {
@@ -178,9 +191,46 @@ export const TableView: React.FC<TableViewProps> = ({
   }, [gameState, botSpeedMs, setGameState]);
 
   const human = gameState.players[0];
+  const isSwapSelecting = gameState.phase === 'await_swap' && gameState.swapState?.step === 'selecting';
+  const isSwapDecidingSecond = gameState.phase === 'await_swap' && gameState.swapState?.step === 'between_swaps';
   const isHumanTurn = gameState.phase === 'await_discard' && gameState.activeSeat === 0;
   const canSelfHu = isHumanTurn && canSeatSelfDrawHu(gameState, 0);
   const selfHuBlockedByFuriten = isHumanTurn && isSeatSelfDrawFuriten(gameState, 0);
+
+  const swapRecommendation = useMemo(() => {
+    if (!isSwapSelecting || !gameState.swapState) return null;
+    return recommendSwapTiles({
+      concealed16: human.concealed,
+      swapCount: gameState.swapState.swapCount,
+      seatWind: seatWindOf(0, gameState.dealerSeat),
+      roundWind: roundWindTile(gameState.roundWindIndex),
+      revealedFlowers: human.flowers,
+    });
+  }, [
+    isSwapSelecting,
+    gameState.swapState,
+    human.concealed,
+    human.flowers,
+    gameState.dealerSeat,
+    gameState.roundWindIndex,
+  ]);
+
+  const handleToggleSwapIndex = (idx: number) => {
+    if (!isSwapSelecting || !gameState.swapState) return;
+    const limit = gameState.swapState.swapCount;
+    setSelectedSwapIndices((prev) => {
+      if (prev.includes(idx)) return prev.filter((i) => i !== idx);
+      if (prev.length >= limit) return prev;
+      return [...prev, idx].sort((a, b) => a - b);
+    });
+  };
+
+  const handleConfirmSwap = () => {
+    if (!isSwapSelecting || !gameState.swapState) return;
+    if (selectedSwapIndices.length !== gameState.swapState.swapCount) return;
+    setGameState((prev) => executeTileSwap(prev, selectedSwapIndices));
+    setSelectedSwapIndices([]);
+  };
 
   // Auto-discard newly drawn tile after declaring 聽牌 (報聽), pausing immediately on self-draw Hu!
   useEffect(() => {
@@ -632,6 +682,7 @@ export const TableView: React.FC<TableViewProps> = ({
             </span>
             <span className="text-[11px] text-emerald-100/75 font-mono-num">
               底 {config.baseFaan} 番 {config.enableLaKick ? '· 拉踢制' : '· 單局制'} · 無尾牌
+              {config.enableTileSwap ? ' · 換牌制' : ''}
             </span>
             {gameState.phase === 'hand_over' && peekTableOnOver && (
               <button
@@ -645,6 +696,22 @@ export const TableView: React.FC<TableViewProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap">
+            {onChangeConfig && (
+              <button
+                type="button"
+                onClick={() => onChangeConfig({ ...config, enableTileSwap: !config.enableTileSwap })}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                  config.enableTileSwap
+                    ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
+                    : 'bg-black/40 border-white/15 text-emerald-200/60 hover:text-white'
+                }`}
+                title="開局換牌制：擲骰 1–3 點換 3 張、4/5/6 點換 4/5/6 張（第1次必換，第2次由莊家決定；下局生效或按重開立即套用）"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                {config.enableTileSwap ? '換牌：開' : '換牌：關'}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setCoachEnabled((v) => !v)}
@@ -965,31 +1032,156 @@ export const TableView: React.FC<TableViewProps> = ({
                 <div className="flex items-center gap-2.5 flex-wrap">
                   {renderAvatarPlate(p0)}
                   <span className="text-xs text-amber-100/85 bg-black/35 px-3 py-1 rounded-full border border-white/10">
-                    {isHumanTurn
-                      ? selfHuBlockedByFuriten
-                        ? '⚠️ 此張你曾打過（同張禁胡），無法自摸，請切牌繼續或轉聽'
-                        : tingMode
-                          ? '🔔 滑鼠移至高亮手牌預覽聽張，點擊即可宣告聽牌！'
-                          : human.declaredTing
-                            ? canSelfHu
-                              ? '🏆 自摸可食糊！'
-                              : autoDiscardOnTing
-                                ? '已報聽 · 自動摸切中'
-                                : '已報聽 · 請切出剛摸的牌'
-                            : tingCandidates.length > 0
-                              ? '輪到你出牌 · 移至標記「聽」手牌可預覽待牌'
-                              : '輪到你出牌 · 點擊一張手牌切出'
-                      : gameState.phase === 'await_claim'
-                        ? '可選擇鳴牌或過水'
-                        : gameState.phase === 'hand_over'
-                          ? '本局已結束'
-                          : `${AVATAR_META[gameState.activeSeat].shortName} 思考中…`}
+                    {isSwapSelecting && gameState.swapState
+                      ? `🎲 換牌第 ${gameState.swapState.round}/2 輪：擲出 ${gameState.swapState.diceRoll} 點，請點選 ${gameState.swapState.swapCount} 張手牌交換`
+                      : isSwapDecidingSecond
+                        ? '👑 你是莊家！請決定是否進行第 2 輪換牌'
+                        : isHumanTurn
+                          ? selfHuBlockedByFuriten
+                            ? '⚠️ 此張你曾打過（同張禁胡），無法自摸，請切牌繼續或轉聽'
+                            : tingMode
+                              ? '🔔 滑鼠移至高亮手牌預覽聽張，點擊即可宣告聽牌！'
+                              : human.declaredTing
+                                ? canSelfHu
+                                  ? '🏆 自摸可食糊！'
+                                  : autoDiscardOnTing
+                                    ? '已報聽 · 自動摸切中'
+                                    : '已報聽 · 請切出剛摸的牌'
+                                : tingCandidates.length > 0
+                                  ? '輪到你出牌 · 移至標記「聽」手牌可預覽待牌'
+                                  : '輪到你出牌 · 點擊一張手牌切出'
+                          : gameState.phase === 'await_claim'
+                            ? '可選擇鳴牌或過水'
+                            : gameState.phase === 'hand_over'
+                              ? '本局已結束'
+                              : `${AVATAR_META[gameState.activeSeat].shortName} 思考中…`}
                   </span>
                 </div>
 
                 {/* Hero Open Melds & Flowers on bottom-right just like Mahjong Soul */}
                 {renderMeldsAndFlowers(p0, 'right')}
               </div>
+
+              {/* Pre-Hand Tile Swap Control Panel (換牌制: 1st mandatory, 2nd decided by 莊家) */}
+              {gameState.phase === 'await_swap' && gameState.swapState && (
+                <div className="rounded-2xl bg-[#09191c]/95 border-2 border-purple-400/65 px-3.5 py-2.5 shadow-[0_10px_32px_rgba(0,0,0,0.75)] backdrop-blur-md space-y-2">
+                  {/* Show last completed swap summary (so hero sees received tiles & partner read!) */}
+                  {gameState.swapState.history.length > 0 && (() => {
+                    const lastSwap = gameState.swapState.history[gameState.swapState.history.length - 1]!;
+                    const dirZh =
+                      lastSwap.direction === 'clockwise'
+                        ? '順時針'
+                        : lastSwap.direction === 'counterclockwise'
+                          ? '逆時針'
+                          : '對家互換';
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10 text-[11px]">
+                        <span className="text-emerald-200/90 font-semibold">
+                          ✅ 第 {lastSwap.round} 輪換牌完成（{dirZh}）· 收到{' '}
+                          <strong className="text-amber-300">
+                            {AVATAR_META[lastSwap.receivedFromSeat].shortName}
+                          </strong>{' '}
+                          換來的 {lastSwap.swapCount} 張：
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {lastSwap.humanReceived.map((t, ri) => (
+                            <MahjongTile key={`${t}-${ri}`} tile={t} size="xs" variant="flat" highlighted="drawn" />
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {isSwapSelecting && (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-gradient-to-r from-purple-500 to-indigo-500 text-white font-black text-xs shadow">
+                          <Dices className="w-3.5 h-3.5" />
+                          擲出 {gameState.swapState.diceRoll} 點 → 換 {gameState.swapState.swapCount} 張
+                        </span>
+                        <span className="px-2 py-0.5 rounded-lg bg-amber-400/20 border border-amber-400/45 text-amber-200 text-[11px] font-bold">
+                          第 {gameState.swapState.round}/2 輪 ·{' '}
+                          {gameState.swapState.round === 1 ? '必換' : '莊家決定加換'}
+                        </span>
+                        <span className="text-xs font-mono-num font-bold text-emerald-200">
+                          已選{' '}
+                          <strong
+                            className={
+                              selectedSwapIndices.length === gameState.swapState.swapCount
+                                ? 'text-emerald-300'
+                                : 'text-amber-300'
+                            }
+                          >
+                            {selectedSwapIndices.length}
+                          </strong>{' '}
+                          / {gameState.swapState.swapCount} 張
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {coachEnabled && swapRecommendation && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSwapIndices(swapRecommendation.indices)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 font-bold text-xs hover:bg-emerald-500/30 cursor-pointer"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            套用 AI 推薦
+                          </button>
+                        )}
+                        {selectedSwapIndices.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSwapIndices([])}
+                            className="px-2.5 py-1.5 rounded-xl bg-white/10 text-emerald-100/80 text-xs font-semibold hover:bg-white/15 cursor-pointer"
+                          >
+                            重選
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={selectedSwapIndices.length !== gameState.swapState.swapCount}
+                          onClick={handleConfirmSwap}
+                          className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl font-black text-xs shadow-lg transition ${
+                            selectedSwapIndices.length === gameState.swapState.swapCount
+                              ? 'bg-gradient-to-r from-amber-300 to-amber-500 text-slate-950 hover:brightness-110 cursor-pointer'
+                              : 'bg-white/10 text-white/40 cursor-not-allowed'
+                          }`}
+                        >
+                          <ArrowLeftRight className="w-3.5 h-3.5" />
+                          確認換牌 ({selectedSwapIndices.length}/{gameState.swapState.swapCount})
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isSwapDecidingSecond && (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="text-xs text-amber-100 font-bold">
+                        👑 你是本局莊家：要擲骰再換第 2 輪（最多 2 次），還是直接開局？
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setGameState((prev) => startNextSwapRound(prev))}
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-purple-400 to-indigo-500 text-white font-black text-xs shadow-lg hover:brightness-110 cursor-pointer"
+                        >
+                          <Dices className="w-3.5 h-3.5" />
+                          再擲骰換第 2 輪
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setGameState((prev) => finishSwapPhase(prev))}
+                          className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-amber-300 to-amber-500 text-slate-950 font-black text-xs shadow-lg hover:brightness-110 cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          不換，直接開局
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Persistent Mahjong Soul Waiting Tiles Panel (聽牌中 / 默聽待牌面板) */}
               {activeTenpaiWaits && (
@@ -1173,18 +1365,27 @@ export const TableView: React.FC<TableViewProps> = ({
                       const previewInfo = tenpaiPreviewByDiscard.get(tile);
                       const canReachTenpai = Boolean(previewInfo);
                       const isFuritenCut = Boolean(previewInfo?.allFuriten);
+                      const isSwapSelected = isSwapSelecting && selectedSwapIndices.includes(i);
+                      const isSwapRecommended =
+                        isSwapSelecting &&
+                        coachEnabled &&
+                        Boolean(swapRecommendation?.indices.includes(i));
                       const isTingAllowed = !tingMode || tingCandidates.includes(tile);
                       const isForbidden =
                         human.lastClaimForbiddenDiscards.includes(tile) &&
                         human.concealed.some((t) => !human.lastClaimForbiddenDiscards.includes(t));
-                      const isDisabled =
-                        !isHumanTurn ||
-                        isForbidden ||
-                        (human.declaredTing && Boolean(heroTilesWithDraw.drawn)) ||
-                        !isTingAllowed;
+                      const isDisabled = isSwapSelecting
+                        ? false
+                        : !isHumanTurn ||
+                          isForbidden ||
+                          (human.declaredTing && Boolean(heroTilesWithDraw.drawn)) ||
+                          !isTingAllowed;
 
-                      const highlight =
-                        hoveredCoachTile === tile
+                      const highlight = isSwapSelecting
+                        ? isSwapRecommended && !isSwapSelected
+                          ? 'wait'
+                          : 'none'
+                        : hoveredCoachTile === tile
                           ? 'wait'
                           : tingMode && tingCandidates.includes(tile)
                             ? 'wait'
@@ -1198,8 +1399,13 @@ export const TableView: React.FC<TableViewProps> = ({
                                     ? 'wait'
                                     : 'none';
 
-                      const badgeText =
-                        tingMode && tingCandidates.includes(tile)
+                      const badgeText = isSwapSelecting
+                        ? isSwapSelected
+                          ? '已選'
+                          : isSwapRecommended
+                            ? '薦換'
+                            : undefined
+                        : tingMode && tingCandidates.includes(tile)
                           ? '聽'
                           : isFuritenCut
                             ? '振聽'
@@ -1213,8 +1419,11 @@ export const TableView: React.FC<TableViewProps> = ({
                                     ? '聽'
                                     : undefined;
 
-                      const badgeTone =
-                        tingMode && tingCandidates.includes(tile)
+                      const badgeTone = isSwapSelecting
+                        ? isSwapSelected
+                          ? 'emerald'
+                          : 'amber'
+                        : tingMode && tingCandidates.includes(tile)
                           ? 'amber'
                           : isFuritenCut
                             ? 'rose'
@@ -1239,11 +1448,12 @@ export const TableView: React.FC<TableViewProps> = ({
                             tile={tile}
                             size="md"
                             variant="upright"
+                            selected={isSwapSelected}
                             disabled={isDisabled}
                             highlighted={highlight}
                             badgeText={badgeText}
                             badgeTone={badgeTone}
-                            onClick={() => handleDiscardClick(tile)}
+                            onClick={() => (isSwapSelecting ? handleToggleSwapIndex(i) : handleDiscardClick(tile))}
                           />
                         </span>
                       );
@@ -1489,12 +1699,31 @@ export const TableView: React.FC<TableViewProps> = ({
       {/* RIGHT HUD SIDEBAR: Live AI Strategy Coach (hidden completely when user toggles full-screen blind play) */}
       {coachEnabled && (
         <div className="xl:col-span-4 space-y-3">
+          {isSwapSelecting && swapRecommendation && gameState.swapState && (
+            <div className="rounded-2xl border border-purple-400/45 bg-purple-950/35 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-purple-200 flex items-center gap-1.5">
+                  <Dices className="w-4 h-4 text-amber-300" />
+                  AI 換牌策略建議（第 {gameState.swapState.round}/2 輪）
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 text-[10px] font-bold">
+                  {swapRecommendation.strategyLabelZh}
+                </span>
+              </div>
+              <p className="text-xs text-emerald-100/85 leading-relaxed">{swapRecommendation.reasonZh}</p>
+              <div className="flex flex-wrap gap-1">
+                {swapRecommendation.tiles.map((t, ti) => (
+                  <MahjongTile key={`${t}-${ti}`} tile={t} size="xs" variant="flat" highlighted="wait" />
+                ))}
+              </div>
+            </div>
+          )}
           <CoachPanel
             report={discardReport}
             callReport={callReport}
             onHighlightTile={setHoveredCoachTile}
           />
-          {!discardReport && !callReport && (
+          {!discardReport && !callReport && !isSwapSelecting && (
             <div className="rounded-2xl border border-emerald-500/20 bg-[#0a1d18]/80 p-4 text-xs text-emerald-200/70 flex items-center gap-2.5">
               <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
               <span>等待他家出牌中… 輪到你的回合時，AI 教練會即時計算牌效、番數期望值與攻守危險度。</span>

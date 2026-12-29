@@ -4,6 +4,7 @@ import {
   analyzeDiscardOptions,
   estimateExpectedWinFaan,
   evaluateTingDecision,
+  recommendSwapTiles,
 } from '../coach';
 import { generateRandomDrill, getCuratedDrills, type DrillScenario } from '../drills';
 import {
@@ -11,9 +12,12 @@ import {
   executeDiscard,
   executeSelfDrawHu,
   executeSelfKong,
+  executeTileSwap,
+  finishSwapPhase,
   getTingDiscardCandidates,
   isSeatSelfDrawFuriten,
   resolveHumanClaim,
+  startNextSwapRound,
   stepBotTurn,
   canSeatSelfDrawHu,
 } from '../game';
@@ -712,7 +716,20 @@ describe('Full 4-Player Headless Simulation (No Dead Wall)', () => {
       let steps = 0;
       while (state.phase !== 'hand_over' && steps < 400) {
         steps++;
-        if (state.phase === 'await_claim') {
+        if (state.phase === 'await_swap' && state.swapState) {
+          if (state.swapState.step === 'selecting') {
+            const rec = recommendSwapTiles({
+              concealed16: state.players[0].concealed,
+              swapCount: state.swapState.swapCount,
+              seatWind: 0,
+              roundWind: 'east',
+              revealedFlowers: state.players[0].flowers,
+            });
+            state = executeTileSwap(state, rec.indices);
+          } else {
+            state = g % 2 === 0 ? startNextSwapRound(state) : finishSwapPhase(state);
+          }
+        } else if (state.phase === 'await_claim') {
           if (state.pendingClaim?.canHu) {
             state = resolveHumanClaim(state, 'hu');
           } else {
@@ -1239,5 +1256,79 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
     expect(suo9Partial.ukeireTiles.map((u) => u.tile)).toEqual(['tong-6']);
     expect(suo9Partial.ukeireCount).toBe(4);
     expect(suo9Partial.tags).toContain('部分曾打禁胡');
+  });
+
+  it('tile swap rule: dice roll 1-3=>3 and 4/5/6=>4/5/6, 1st swap mandatory, 2nd decided by 莊家, exact tile conservation', () => {
+    const swapCfg = { ...DEFAULT_RULES_CONFIG, enableTileSwap: true };
+
+    // Verify dice mapping across 30 seeds
+    const observedCounts = new Set<number>();
+    for (let s = 1; s <= 30; s++) {
+      const st = createNewHand({ config: swapCfg, seed: 2000 + s * 17 });
+      expect(st.phase).toBe('await_swap');
+      expect(st.swapState?.round).toBe(1);
+      expect(st.swapState?.step).toBe('selecting');
+      const roll = st.swapState!.diceRoll;
+      const expectedCount = roll <= 3 ? 3 : roll;
+      expect(st.swapState!.swapCount).toBe(expectedCount);
+      observedCounts.add(expectedCount);
+      // Every seat starts with 16 tiles (dealer hasn't drawn 17th yet!)
+      for (const pl of st.players) expect(pl.concealed.length).toBe(16);
+    }
+    expect(observedCounts.has(3)).toBe(true);
+    expect(observedCounts.has(4) || observedCounts.has(5) || observedCounts.has(6)).toBe(true);
+
+    // Hand 1: human (seat 0) IS 莊家!
+    const h1 = createNewHand({ config: swapCfg, seed: 7777 });
+    expect(h1.dealerSeat).toBe(0);
+    // 1st swap is MANDATORY -> finishSwapPhase is a no-op during selecting!
+    expect(finishSwapPhase(h1)).toBe(h1);
+
+    // Record exact multiset of all 64 tiles across the 4 seats before swap
+    const multisetBefore = countsFromIds(h1.players.flatMap((p) => p.concealed));
+
+    // Execute Round 1 swap
+    const indices1 = Array.from({ length: h1.swapState!.swapCount }, (_, i) => i);
+    const afterR1 = executeTileSwap(h1, indices1);
+    expect(afterR1.phase).toBe('await_swap');
+    expect(afterR1.swapState?.step).toBe('between_swaps');
+    expect(afterR1.swapState?.history.length).toBe(1);
+    for (const pl of afterR1.players) expect(pl.concealed.length).toBe(16);
+    // Exact 64-tile multiset conserved!
+    expect(Array.from(countsFromIds(afterR1.players.flatMap((p) => p.concealed)))).toEqual(Array.from(multisetBefore));
+
+    // Branch A: 莊家 declines Swap 2 -> starts play immediately, dealer draws 17th tile!
+    const startedAfter1 = finishSwapPhase(afterR1);
+    expect(startedAfter1.phase).toBe('await_discard');
+    expect(startedAfter1.activeSeat).toBe(0);
+    expect(startedAfter1.players[0].concealed.length).toBe(17);
+    expect(startedAfter1.lastDrawSource).toBe('deal');
+
+    // Branch B: 莊家 chooses Swap 2 -> rolls round 2, executes swap 2, then automatically starts play (max 2 swaps)!
+    const r2Select = startNextSwapRound(afterR1);
+    expect(r2Select.phase).toBe('await_swap');
+    expect(r2Select.swapState?.round).toBe(2);
+    expect(r2Select.swapState?.step).toBe('selecting');
+    const indices2 = Array.from({ length: r2Select.swapState!.swapCount }, (_, i) => i);
+    const afterR2 = executeTileSwap(r2Select, indices2);
+    expect(afterR2.phase).toBe('await_discard');
+    expect(afterR2.swapState).toBeNull();
+    expect(afterR2.players[0].concealed.length).toBe(17);
+
+    // Hand with Bot 莊家 (dealerSeat = 1): after Round 1, bot dealer automatically decides (never stalls in 'between_swaps')!
+    const prevEnded = createNewHand({ config: swapCfg, seed: 8888 });
+    prevEnded.handOver = { outcome: 'win', winner: 1, discarder: 0, transfers: [], laEvents: [], dealerKept: false };
+    const botDealerHand = createNewHand({ prevState: prevEnded, config: swapCfg, seed: 8889 });
+    expect(botDealerHand.dealerSeat).toBe(1);
+    const botR1Idx = Array.from({ length: botDealerHand.swapState!.swapCount }, (_, i) => i);
+    const afterBotR1 = executeTileSwap(botDealerHand, botR1Idx);
+    expect(afterBotR1.swapState?.step).not.toBe('between_swaps');
+    if (afterBotR1.phase === 'await_swap') {
+      expect(afterBotR1.swapState?.round).toBe(2);
+    } else {
+      expect(afterBotR1.phase).toBe('await_discard');
+      expect(afterBotR1.activeSeat).toBe(1);
+      expect(afterBotR1.players[1].concealed.length).toBe(17);
+    }
   });
 });

@@ -96,7 +96,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
           <div className="rounded-2xl bg-black/30 border border-white/10 p-3.5">
             <div className="text-emerald-200/70 mb-1">底番（每局起計底數）</div>
             <div className="flex items-center gap-2">
@@ -177,6 +177,23 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
             </div>
             <div className="text-[11px] text-emerald-200/70">
               曾打過之該張牌不可食出沖亦不可自摸，其他未打過待牌仍可胡
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeConfig({ ...config, enableTileSwap: !config.enableTileSwap })}
+            className={`text-left rounded-2xl border p-3.5 cursor-pointer transition ${
+              config.enableTileSwap
+                ? 'bg-emerald-500/15 border-emerald-400/50'
+                : 'bg-black/30 border-white/10 opacity-75'
+            }`}
+          >
+            <div className="font-bold text-white mb-0.5">
+              開局換牌制（最多2次）：{config.enableTileSwap ? '開啟' : '關閉'}
+            </div>
+            <div className="text-[11px] text-emerald-200/70">
+              擲骰1–3點換3張、4/5/6點換4/5/6張，隨機對象；第1次必換，第2次由莊家決定
             </div>
           </button>
         </div>

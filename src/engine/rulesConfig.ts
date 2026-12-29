@@ -184,6 +184,8 @@ export interface RulesConfig {
   enableInstantCash: boolean;
   /** Per-tile Furiten (打過該張禁胡): cannot Ron OR self-draw a specific tile you previously discarded (other waits remain legal) */
   strictFuriten: boolean;
+  /** Pre-hand tile swap rule (換牌制): roll die (1-3 => 3 tiles, 4/5/6 => 4/5/6 tiles), random partner, up to 2 swaps */
+  enableTileSwap: boolean;
   /** Minimum faan required to win (0 = any valid hand; 1-faan becomes 雞胡/鴨糊) */
   minimumFaan: number;
   /** Custom overrides of any faan rule ID */
@@ -197,6 +199,7 @@ export const DEFAULT_RULES_CONFIG: RulesConfig = {
   noDeadWall: true,
   enableInstantCash: true,
   strictFuriten: true,
+  enableTileSwap: true,
   minimumFaan: 0,
   faanOverrides: {},
 };
