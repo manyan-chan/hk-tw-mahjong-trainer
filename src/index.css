@@ -21,6 +21,10 @@
 }
 
 /* Safe-area padding for notched iPhones (portrait & landscape) */
+.safe-pt {
+  padding-top: env(safe-area-inset-top);
+}
+
 .safe-px {
   padding-left: max(0.5rem, env(safe-area-inset-left));
   padding-right: max(0.5rem, env(safe-area-inset-right));
@@ -28,6 +32,20 @@
 
 .safe-pb {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.safe-pb-nav {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+}
+
+/* Reserve space for fixed bottom tab bar on phone portrait */
+.mobile-nav-offset {
+  padding-bottom: calc(3.75rem + max(0.35rem, env(safe-area-inset-bottom)));
+}
+@media (min-width: 640px) {
+  .mobile-nav-offset {
+    padding-bottom: 0;
+  }
 }
 
 /* Hide scrollbars on horizontal mobile nav/toolbars */
