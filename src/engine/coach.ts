@@ -514,19 +514,19 @@ function computeShapeQualityFromCounts(
 ): number {
   let bonus = 0;
 
-  // 1. Honor tiles: isolated guest winds are dead weight; value honors slightly better; pairs/triplets good
+  // 1. Honor tiles: isolated guest winds are dead weight; isolated value honors still weaker than suited center floaters
   for (let i = 27; i < 34; i++) {
     const c = counts[i]!;
     if (c === 1) {
       const isValueHonor = i >= 31 || i === myWindIdx || i === roundWindIdx;
-      bonus -= isValueHonor ? 0.35 : 0.95; // Guest wind孤張 is strictly weaker than suited tiles!
+      bonus -= isValueHonor ? 0.55 : 0.95;
     } else if (c === 2) {
       const isValueHonor = i >= 31 || i === myWindIdx || i === roundWindIdx;
-      bonus += isValueHonor ? 0.35 : 0.05;
+      bonus += isValueHonor ? 0.45 : 0.1;
     }
   }
 
-  // 2. Suited tiles: reward ryanmen (23..78) & middle connectivity (3..7), penalize isolated 1/9 slightly
+  // 2. Suited tiles: ryanmen (23..78) > pair+adjacent complex (899/112/445) > kanchan (24/46) > center floaters > 2/8 > 1/9
   for (let s = 0; s < 3; s++) {
     const base = s * 9;
     for (let r = 0; r < 9; r++) {
@@ -537,21 +537,25 @@ function computeShapeQualityFromCounts(
       const hasLeft2 = r > 1 && counts[base + r - 2]! > 0;
       const hasRight2 = r < 7 && counts[base + r + 2]! > 0;
 
-      // Ryanmen connection (ranks 2..8 adjacent)
-      if (r >= 1 && r <= 6 && counts[base + r]! > 0 && counts[base + r + 1]! > 0) {
-        bonus += 0.25;
+      // Adjacent sequence connections: open-ended ryanmen (23..78) strongly outranks penchan (12/89) and kanchan (24/46)
+      if (r < 8 && counts[base + r + 1]! > 0) {
+        bonus += r >= 1 && r <= 6 ? 0.7 : 0.15;
       }
 
-      // Single floating suited tile quality (3..7 > 2/8 > 1/9)
+      // Pair + adjacent tile complex (e.g. 899p, 112m, 445s): flexible 6-to-10-out shape (triplet OR sequence!)
+      if (c === 2 && (hasLeft1 || hasRight1)) {
+        bonus += 0.35;
+      }
+
+      // Single floating suited tile quality (3..7 > 2/8 > 1/9); kanchan bonus kept strictly below ryanmen (+0.70)
       if (c === 1 && !hasLeft1 && !hasRight1) {
         const hasTwoGap = hasLeft2 || hasRight2;
         if (r === 0 || r === 8) {
-          bonus += hasTwoGap ? -0.1 : -0.45;
+          bonus += hasTwoGap ? -0.08 : -0.45;
         } else if (r === 1 || r === 7) {
-          bonus += hasTwoGap ? 0.15 : -0.15;
+          bonus += hasTwoGap ? 0.05 : -0.12;
         } else {
-          // Center tiles 3..7 (e.g. 4索 near 2索!) have massive ryanmen upgrade potential!
-          bonus += hasTwoGap ? 0.35 : 0.08;
+          bonus += hasTwoGap ? 0.16 : 0.15;
         }
       }
     }
@@ -1292,21 +1296,40 @@ export function recommendSwapTiles(params: {
       }
     }
 
-    // Balance 么九/字 vs 中張: avoid dumping 4+ pure terminals/honors or 3+ middle 4/5/6 tiles unnecessarily
-    if (outTermHonor >= 4) pen += (outTermHonor - 3) * 1.4;
+    // Gentle tiebreaker against dumping 4-6 pure terminals/honors ONLY when equally weak suited floaters exist;
+    // never strong enough to break real ryanmen (45s), pair+adjacent complexes (899p), or keep dead single honors!
+    if (outTermHonor >= 5) pen += (outTermHonor - 4) * 0.55;
+    else if (outTermHonor === 4) pen += 0.15;
     if (outMid456 >= 3) pen += (outMid456 - 2) * 0.9;
     return pen;
+  };
+
+  // Exact effective acceptance (shanten-reducing draws remaining in wall) on a kept (16 - k) tile multiset.
+  // Automatically values ryanmen (8 outs) > kanchan/penchan (4 outs), 899p (9 outs) > 99p (2 outs), and 3m/6m > single honor!
+  const computeKeptUkeire = (kept: Uint8Array): number => {
+    const curSh = standardShanten16(kept, 0);
+    let ukeire = 0;
+    for (let t = 0; t < 34; t++) {
+      const rem = 4 - counts[t]!;
+      if (rem <= 0) continue;
+      kept[t]!++;
+      const nextSh = standardShanten16(kept, 0);
+      kept[t]!--;
+      if (nextSh < curSh) ukeire += rem;
+    }
+    return ukeire;
   };
 
   type StrategySpec = {
     label: string;
     defensiveSpreadWeight: number;
+    ukeireWeight: number;
     scoreKept: (kept: Uint8Array, isFinal: boolean) => number;
   };
 
   const suitZh: Record<Suit, string> = { wan: '萬子', tong: '筒子', suo: '索子' };
   const strategies: StrategySpec[] = [
-    // 1. Default: Exact-shanten meld/taatsu preservation + balanced defensive spread
+    // 1. Default: Exact-shanten + exact kept-hand ukeire meld/taatsu preservation + balanced defensive spread
     {
       label:
         baseShanten <= 2
@@ -1315,6 +1338,7 @@ export function recommendSwapTiles(params: {
             ? '保留面子搭子 · 散換防餵牌'
             : '牌效保面子 · 散換防餵牌',
       defensiveSpreadWeight: 1.0 * attackScale,
+      ukeireWeight: 0.18,
       scoreKept: (kept) => {
         const sh = standardShanten16(kept, 0);
         const shape = computeShapeQualityFromCounts(kept, myWindIdx, roundWindIdx);
@@ -1325,7 +1349,7 @@ export function recommendSwapTiles(params: {
           if (kept[s * 9]! > 0 || kept[s * 9 + 8]! > 0) hasTerm = true;
         }
         return (
-          (10 - sh) * 6.5 +
+          (10 - sh) * 9.5 +
           shape +
           (revealedFlowers.length === 0 && !hasHonor ? 2.2 : 0) +
           (!hasHonor && !hasTerm ? 1.6 : 0)
@@ -1343,6 +1367,7 @@ export function recommendSwapTiles(params: {
     strategies.push({
       label: '嚦咕嚦咕 (60番) 對子路線',
       defensiveSpreadWeight: 0.9 * attackScale,
+      ukeireWeight: 0.0,
       scoreKept: (kept, isFinal) => {
         let pairs = 0;
         let trips = 0;
@@ -1352,7 +1377,7 @@ export function recommendSwapTiles(params: {
         }
         if (isFinal && pairs + trips < 5) return -30;
         const liguSh = liguShanten16(kept, 0);
-        return (10 - liguSh) * 5.6 + pairs * 1.6 + trips * 2.2 + (pairs + trips >= 5 ? 5.5 : -10);
+        return (10 - liguSh) * 8.6 + pairs * 1.6 + trips * 2.2 + (pairs + trips >= 5 ? 5.5 : -10);
       },
     });
   }
@@ -1376,6 +1401,7 @@ export function recommendSwapTiles(params: {
     strategies.push({
       label: hasHonorsInHand ? '混帶么 / 花么九路線（收1·9·字）' : '全帶么路線（收1·9）',
       defensiveSpreadWeight: 0.85 * attackScale,
+      ukeireWeight: 0.18,
       scoreKept: (kept, isFinal) => {
         let keptMid = 0;
         let keptTermHonor = 0;
@@ -1393,7 +1419,7 @@ export function recommendSwapTiles(params: {
         const sh = standardShanten16(kept, 0);
         const shape = computeShapeQualityFromCounts(kept, myWindIdx, roundWindIdx);
         return (
-          (10 - sh) * 5.8 +
+          (10 - sh) * 8.8 +
           shape * 0.6 -
           keptMid * 4.5 +
           (keptMid === 0 ? 8.5 : 0) +
@@ -1415,6 +1441,7 @@ export function recommendSwapTiles(params: {
       strategies.push({
         label: `${suitZh[suit]}混一色大牌路線`,
         defensiveSpreadWeight: 0.45 * attackScale,
+        ukeireWeight: 0.18,
         scoreKept: (kept, isFinal) => {
           let offSuit = 0;
           for (let s = 0; s < 3; s++) {
@@ -1425,7 +1452,7 @@ export function recommendSwapTiles(params: {
           const sh = standardShanten16(kept, 0);
           const shape = computeShapeQualityFromCounts(kept, myWindIdx, roundWindIdx);
           return (
-            (10 - sh) * 5.8 +
+            (10 - sh) * 8.8 +
             shape * 0.6 -
             offSuit * 5.0 +
             (offSuit === 0 ? 11.0 : offSuit === 1 ? 3.0 : -12)
@@ -1438,6 +1465,7 @@ export function recommendSwapTiles(params: {
       strategies.push({
         label: `${suitZh[suit]}清一色大牌路線`,
         defensiveSpreadWeight: 0.35 * attackScale,
+        ukeireWeight: 0.18,
         scoreKept: (kept, isFinal) => {
           let off = 0;
           for (let s = 0; s < 3; s++) {
@@ -1449,7 +1477,7 @@ export function recommendSwapTiles(params: {
           const sh = standardShanten16(kept, 0);
           const shape = computeShapeQualityFromCounts(kept, myWindIdx, roundWindIdx);
           return (
-            (10 - sh) * 6.0 +
+            (10 - sh) * 9.0 +
             shape * 0.6 -
             off * 5.5 +
             (off === 0 ? 14.5 : off === 1 ? 4.5 : -15)
@@ -1474,7 +1502,8 @@ export function recommendSwapTiles(params: {
     return key;
   };
 
-  const BEAM_WIDTH = 10;
+  const BEAM_WIDTH = 16;
+  const FINAL_RERANK_WIDTH = 32;
   let bestScore = -Infinity;
   let bestOut: Uint8Array = new Uint8Array(34);
   let bestLabel = strategies[0]!.label;
@@ -1505,7 +1534,16 @@ export function recommendSwapTiles(params: {
 
       const nextNodes = Array.from(nextMap.values());
       nextNodes.sort((a, b) => b.score - a.score);
-      beam = nextNodes.slice(0, BEAM_WIDTH);
+      if (isFinal && strat.ukeireWeight > 0) {
+        const finalists = nextNodes.slice(0, FINAL_RERANK_WIDTH);
+        for (const fn of finalists) {
+          fn.score += (Math.min(60, computeKeptUkeire(fn.kept)) - 36) * strat.ukeireWeight;
+        }
+        finalists.sort((a, b) => b.score - a.score);
+        beam = finalists.slice(0, BEAM_WIDTH);
+      } else {
+        beam = nextNodes.slice(0, BEAM_WIDTH);
+      }
     }
 
     const top = beam[0];

@@ -1447,7 +1447,8 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
     expect(recDaiYao.strategyLabelZh).toContain('帶么');
     expect(recDaiYao.tiles.sort()).toEqual(['suo-4', 'tong-5', 'wan-5']);
 
-    // Balanced 6-tile swap on a normal mixed hand: protects melds/搭子 and mixes 么九/字 with isolated 中張 instead of dumping 5+ pure 么九/字
+    // 6-tile swap on a normal mixed hand: protects melds/pair (234m, 789p, 22s) AND keeps prime center floaters (4p, 5s)
+    // over 6 dead isolated terminals/honors (9m, 1p, 東, 南, 西, 北) instead of throwing away 4p/5s!
     const mixedHand = parseHandNotation('234m 789p 22s 9m 14p 5s 1234z');
     const recMixed = recommendSwapTiles({
       concealed16: mixedHand,
@@ -1456,16 +1457,12 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
       roundWind: 'east',
       revealedFlowers: ['plum'],
     });
-    const outTermHon = recMixed.tiles.filter(
-      (t) => !t.includes('-') || t.endsWith('-1') || t.endsWith('-9'),
-    ).length;
-    const outMid = recMixed.tiles.filter((t) => /-(4|5|6)$/.test(t)).length;
-    expect(outTermHon).toBeGreaterThanOrEqual(2);
-    expect(outTermHon).toBeLessThanOrEqual(5);
-    expect(outMid).toBeGreaterThanOrEqual(1);
     expect(recMixed.tiles).not.toContain('wan-3');
     expect(recMixed.tiles).not.toContain('tong-8');
     expect(recMixed.tiles).not.toContain('suo-2');
+    expect(recMixed.tiles).not.toContain('tong-4');
+    expect(recMixed.tiles).not.toContain('suo-5');
+    expect(recMixed.tiles.sort()).toEqual(['east', 'north', 'south', 'tong-1', 'wan-9', 'west']);
 
     // Fast attacking hand (screenshot case: 112346m 3455789p 78s 4z, swap 5):
     // NEVER breaks completed 789p / 345p / 123m melds or 78s ryanmen! Picks North, 5p, 1m, 4m, 6m!
@@ -1480,6 +1477,21 @@ describe('Audit Regression Tests (P0 / P1 / P2)', () => {
     expect(recFastAttack.tiles).not.toContain('tong-9');
     expect(recFastAttack.tiles).not.toContain('suo-8');
     expect(recFastAttack.tiles.sort()).toEqual(['north', 'tong-5', 'wan-1', 'wan-4', 'wan-6']);
+
+    // Ryanmen + 899p preservation (screenshot case: 369m 23899p 24589s 245z, swap 5):
+    // NEVER breaks 45s ryanmen into 24s kanchan or strips 8p from 899p while keeping isolated 中!
+    // Must swap dead 9m, 2s, 南, 北, 中 and keep 3m, 6m, 23p, 899p, 45s, 89s!
+    const ryanmenPreserveHand = parseHandNotation('369m 23899p 24589s 245z');
+    const recRyanmenPreserve = recommendSwapTiles({
+      concealed16: ryanmenPreserveHand,
+      swapCount: 5,
+      seatWind: 0,
+      roundWind: 'east',
+      revealedFlowers: ['summer'],
+    });
+    expect(recRyanmenPreserve.tiles).not.toContain('suo-5');
+    expect(recRyanmenPreserve.tiles).not.toContain('tong-8');
+    expect(recRyanmenPreserve.tiles.sort()).toEqual(['north', 'red', 'south', 'suo-2', 'wan-9']);
   });
 
   it('fresh-tile 3-in-a-row follow penalty (跟打/圍打): 4th fails => 4th pays 5 each; 4th follows => 1st pays 5 each; non-fresh ignored', () => {
