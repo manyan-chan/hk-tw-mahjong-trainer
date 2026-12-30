@@ -1,0 +1,33 @@
+{
+  "id": "./",
+  "name": "港式台灣麻雀 AI 戰術教練",
+  "short_name": "港式台麻教練",
+  "description": "港式台灣麻雀（16張）AI 戰術教練與牌局模擬器：Min/Max 牌效進張、精準港式台牌計番、報聽與拉數攻守分析。",
+  "lang": "zh-Hant-HK",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#091512",
+  "theme_color": "#061310",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
