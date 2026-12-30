@@ -1083,115 +1083,7 @@ export const TableView: React.FC<TableViewProps> = ({
               </div>
             </div>
 
-            {/* === 3. FLOATING MAJSOUL ACTION BUTTONS (Claim / Hu / Kong / Ting) === */}
-            {(gameState.phase === 'await_claim' && gameState.pendingClaim) ||
-            (isHumanTurn && (canSelfHu || selfKongs.length > 0 || (tingCandidates.length > 0 && !human.declaredTing))) ? (
-              <div className="relative z-20 flex flex-wrap items-center justify-center sm:justify-end gap-1.5 sm:gap-2 px-1 sm:px-2">
-                {/* Pending Opponent Discard Claim Controls */}
-                {gameState.phase === 'await_claim' && gameState.pendingClaim && (
-                  <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 rounded-xl sm:rounded-2xl bg-slate-950/90 border-2 border-amber-400/70 px-2.5 sm:px-3.5 py-1.5 sm:py-2 shadow-[0_8px_32px_rgba(0,0,0,0.75)] backdrop-blur-md">
-                    <div className="flex items-center gap-1.5 pr-2 border-r border-white/15">
-                      <MahjongTile tile={gameState.pendingClaim.tile} size={isCompactTable ? 'xxs' : 'xs'} variant="flat" highlighted="drawn" />
-                      <div className="text-[10px] sm:text-[11px] leading-tight">
-                        <div className="text-amber-300 font-black">
-                          {AVATAR_META[gameState.pendingClaim.discarder].shortName}
-                          {gameState.pendingClaim.isQiangGang ? '加槓' : '打出'}
-                        </div>
-                        <div className="text-white font-bold">{TILE_SHORT_ZH[gameState.pendingClaim.tile]}</div>
-                      </div>
-                    </div>
-
-                    {gameState.pendingClaim.canHu && (
-                      <button
-                        type="button"
-                        onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'hu'))}
-                        className="px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 text-slate-950 font-black text-sm sm:text-base shadow-[0_0_24px_rgba(251,191,36,0.75)] hover:brightness-110 cursor-pointer animate-pulse"
-                      >
-                        食糊！
-                      </button>
-                    )}
-                    {gameState.pendingClaim.canMingKong && (
-                      <button
-                        type="button"
-                        onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'ming_kong'))}
-                        className="px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-gradient-to-b from-purple-400 to-purple-600 text-white font-black text-xs sm:text-sm shadow-lg hover:brightness-110 cursor-pointer"
-                      >
-                        槓
-                      </button>
-                    )}
-                    {gameState.pendingClaim.canPung && (
-                      <button
-                        type="button"
-                        onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'pung'))}
-                        className="px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950 font-black text-xs sm:text-sm shadow-lg hover:brightness-110 cursor-pointer"
-                      >
-                        碰
-                      </button>
-                    )}
-                    {gameState.pendingClaim.chowOptions.map((c, ci) => (
-                      <button
-                        key={ci}
-                        type="button"
-                        onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'chow', c))}
-                        className="px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-gradient-to-b from-cyan-400 to-teal-600 text-slate-950 font-black text-xs sm:text-sm shadow-lg hover:brightness-110 cursor-pointer"
-                      >
-                        上 {c.map((x) => TILE_SHORT_ZH[x]).join('')}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'pass'))}
-                      className="px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-white/10 border border-white/25 text-slate-100 font-bold text-xs sm:text-sm hover:bg-white/20 cursor-pointer"
-                    >
-                      過
-                    </button>
-                  </div>
-                )}
-
-                {/* Self-Turn Floating Controls (自摸 / 暗槓 / 加槓 / 聽牌) */}
-                {isHumanTurn && (
-                  <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
-                    {canSelfHu && (
-                      <button
-                        type="button"
-                        onClick={() => setGameState((prev) => executeSelfDrawHu(prev, 0))}
-                        className="px-5 sm:px-6 py-1.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 text-slate-950 font-black text-sm sm:text-base shadow-[0_0_28px_rgba(251,191,36,0.85)] hover:brightness-110 cursor-pointer animate-bounce"
-                      >
-                        🏆 自摸！
-                      </button>
-                    )}
-                    {selfKongs.map((k) => (
-                      <button
-                        key={`${k.kind}-${k.tile}`}
-                        type="button"
-                        onClick={() => setGameState((prev) => executeSelfKong(prev, 0, k.kind, k.tile))}
-                        className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-gradient-to-b from-purple-400 to-indigo-600 text-white font-black text-xs sm:text-sm shadow-lg border border-purple-200/40 hover:brightness-110 cursor-pointer"
-                      >
-                        {k.kind === 'an_kong'
-                          ? `暗槓 ${TILE_SHORT_ZH[k.tile]} (+${config.enableInstantCash ? '15' : '2番'})`
-                          : `加槓 ${TILE_SHORT_ZH[k.tile]}`}
-                      </button>
-                    ))}
-                    {tingCandidates.length > 0 && !human.declaredTing && (
-                      <button
-                        type="button"
-                        onClick={() => setTingMode((v) => !v)}
-                        className={`inline-flex items-center gap-1 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-black shadow-lg border cursor-pointer transition ${
-                          tingMode
-                            ? 'bg-rose-500 text-white border-rose-200'
-                            : 'bg-gradient-to-b from-rose-500 to-red-700 text-amber-100 border-amber-300/60 hover:brightness-110'
-                        }`}
-                      >
-                        <BellRing className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                        {tingMode ? '取消報聽' : '聽牌 (+5番)'}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            ) : null}
-
-            {/* === 4. BOTTOM EDGE: HERO (Seat 0) NAMEPLATE, MELDS, & 3D UPRIGHT HAND RACK === */}
+            {/* === 3. BOTTOM EDGE: HERO (Seat 0) NAMEPLATE, MELDS, & 3D UPRIGHT HAND RACK === */}
             <div className={`relative z-10 ${isShortLandscape ? 'space-y-1 pt-0' : 'space-y-1.5 sm:space-y-2 pt-0.5 sm:pt-1'}`}>
               {!(isShortLandscape && gameState.phase === 'await_swap' && p0.melds.length === 0 && p0.flowers.length === 0) && (
                 <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2">
@@ -1494,119 +1386,233 @@ export const TableView: React.FC<TableViewProps> = ({
                 </div>
               )}
 
-              {/* Touch 2-Tap Discard Confirmation Strip */}
-              {twoTapDiscard && isHumanTurn && !isSwapSelecting && selectedDiscard && (() => {
-                const evInfo = coachEnabled ? evalByTile.get(selectedDiscard.tile) : undefined;
-                return (
-                  <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-950/90 border border-amber-400/65 px-2.5 py-1.5 shadow-lg">
-                    <div className="flex items-center gap-2 min-w-0 text-xs">
-                      <span className="font-black text-amber-300 whitespace-nowrap">
-                        已選 {TILE_SHORT_ZH[selectedDiscard.tile]}
-                      </span>
-                      {evInfo && (
-                        <span className="font-mono-num text-[11px] text-emerald-200/90 truncate">
-                          EV {evInfo.ev.toFixed(1)} · 危{evInfo.danger}%
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedDiscard(null)}
-                        className="px-2.5 py-1 rounded-lg bg-white/10 text-emerald-100/80 text-xs font-bold cursor-pointer"
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDiscardClick(selectedDiscard.tile)}
-                        className="px-3.5 py-1 rounded-lg bg-gradient-to-r from-amber-300 to-amber-500 text-slate-950 text-xs font-black shadow cursor-pointer"
-                      >
-                        {tingMode ? '宣告聽牌切出' : `切出 ${TILE_SHORT_ZH[selectedDiscard.tile]}`}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Hero 16/17-Tile 3D Upright Hand Rack + Hover/Tap Wait Preview Popover */}
+              {/* Hero 16/17-Tile 3D Upright Hand Rack + Zero-Shift Floating Overlays */}
               <div className="relative">
-                {/* Mahjong Soul Hover/Tap-to-Preview Waiting Tiles Popover */}
-                {activePreviewTile && hoveredWaitPreview && (
-                  <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-30 w-max max-w-[96%]">
-                    <div className="rounded-xl sm:rounded-2xl bg-[#061411]/96 border-2 border-amber-400/80 px-2.5 sm:px-3.5 py-2 sm:py-2.5 shadow-[0_14px_38px_rgba(0,0,0,0.88)] backdrop-blur-md space-y-1.5 sm:space-y-2">
-                      <div className="flex items-center justify-between gap-2 sm:gap-3 border-b border-amber-300/20 pb-1">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`px-1.5 sm:px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-black ${
-                              hoveredWaitPreview.allFuriten
-                                ? 'bg-rose-600 text-white'
-                                : tingMode
-                                  ? 'bg-rose-500 text-white'
-                                  : 'bg-amber-400 text-slate-950'
-                            }`}
-                          >
-                            {hoveredWaitPreview.allFuriten
-                              ? '⚠️ 全待牌曾打過'
-                              : tingMode
-                                ? hoveredWaitPreview.isTianDiTing
-                                  ? '天/地聽 (+30番)'
-                                  : '報聽 (+5番)'
-                                : hoveredWaitPreview.hasAnyFuriten
-                                  ? '聽牌（含振聽）'
-                                  : '聽牌預覽'}
-                          </span>
-                          <span className="text-[11px] sm:text-xs font-black text-white">
-                            切 <span className="text-amber-300">{TILE_SHORT_ZH[activePreviewTile]}</span>
-                          </span>
-                        </div>
-                        <span
-                          className={`font-mono-num text-[11px] sm:text-xs font-black ${
-                            hoveredWaitPreview.totalRemaining > 0 ? 'text-emerald-300' : 'text-rose-400'
-                          }`}
-                        >
-                          {hoveredWaitPreview.totalRemaining > 0
-                            ? `${hoveredWaitPreview.waits.length}扉·剩${hoveredWaitPreview.totalRemaining}張`
-                            : '空聽'}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5">
-                        {hoveredWaitPreview.waits.map((w) => (
-                          <div
-                            key={w.tile}
-                            className={`flex flex-col items-center gap-0.5 rounded-lg sm:rounded-xl px-1.5 sm:px-2 py-1 border min-w-[44px] sm:min-w-[54px] ${
-                              w.remaining === 0
-                                ? 'bg-rose-950/45 border-rose-400/35 opacity-75'
-                                : 'bg-black/45 border-white/12'
-                            }`}
-                          >
-                            <MahjongTile
-                              tile={w.tile}
-                              size={isCompactTable ? 'xxs' : 'xs'}
-                              variant="flat"
-                              highlighted={w.previouslyDiscarded || w.remaining === 0 ? 'danger' : 'none'}
-                            />
+                {/* Zero-Shift Floating Stack above Hand Rack: Wait Preview + Claim/Self Action Buttons + 2-Tap Confirm */}
+                {((activePreviewTile && hoveredWaitPreview) ||
+                  (gameState.phase === 'await_claim' && gameState.pendingClaim) ||
+                  (isHumanTurn && (canSelfHu || selfKongs.length > 0 || (tingCandidates.length > 0 && !human.declaredTing))) ||
+                  (twoTapDiscard && isHumanTurn && !isSwapSelecting && selectedDiscard)) && (
+                  <div className="pointer-events-none absolute bottom-full left-0 right-0 mb-2 z-30 flex flex-col items-center gap-1.5">
+                    {/* 1. Mahjong Soul Hover/Tap-to-Preview Waiting Tiles Popover */}
+                    {activePreviewTile && hoveredWaitPreview && (
+                      <div className="w-max max-w-full">
+                        <div className="rounded-xl sm:rounded-2xl bg-[#061411]/96 border-2 border-amber-400/80 px-2.5 sm:px-3.5 py-2 sm:py-2.5 shadow-[0_14px_38px_rgba(0,0,0,0.88)] backdrop-blur-md space-y-1.5 sm:space-y-2">
+                          <div className="flex items-center justify-between gap-2 sm:gap-3 border-b border-amber-300/20 pb-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`px-1.5 sm:px-2 py-0.5 rounded-md text-[9px] sm:text-[10px] font-black ${
+                                  hoveredWaitPreview.allFuriten
+                                    ? 'bg-rose-600 text-white'
+                                    : tingMode
+                                      ? 'bg-rose-500 text-white'
+                                      : 'bg-amber-400 text-slate-950'
+                                }`}
+                              >
+                                {hoveredWaitPreview.allFuriten
+                                  ? '⚠️ 全待牌曾打過'
+                                  : tingMode
+                                    ? hoveredWaitPreview.isTianDiTing
+                                      ? '天/地聽 (+30番)'
+                                      : '報聽 (+5番)'
+                                    : hoveredWaitPreview.hasAnyFuriten
+                                      ? '聽牌（含振聽）'
+                                      : '聽牌預覽'}
+                              </span>
+                              <span className="text-[11px] sm:text-xs font-black text-white">
+                                切 <span className="text-amber-300">{TILE_SHORT_ZH[activePreviewTile]}</span>
+                              </span>
+                            </div>
                             <span
-                              className={`font-mono-num text-[10px] sm:text-[11px] font-black leading-none mt-0.5 ${
-                                w.previouslyDiscarded || w.remaining === 0
-                                  ? 'text-rose-300'
-                                  : w.remaining >= 3
-                                    ? 'text-emerald-300'
-                                    : 'text-amber-200'
+                              className={`font-mono-num text-[11px] sm:text-xs font-black ${
+                                hoveredWaitPreview.totalRemaining > 0 ? 'text-emerald-300' : 'text-rose-400'
                               }`}
                             >
-                              {w.previouslyDiscarded ? '曾打' : `剩${w.remaining}`}
-                            </span>
-                            <span className="font-mono-num text-[8px] sm:text-[9px] text-emerald-100/70 leading-none">
-                              {w.ronFaan === w.selfDrawFaan
-                                ? `${w.ronFaan}番`
-                                : `${w.ronFaan}/${w.selfDrawFaan}番`}
+                              {hoveredWaitPreview.totalRemaining > 0
+                                ? `${hoveredWaitPreview.waits.length}扉·剩${hoveredWaitPreview.totalRemaining}張`
+                                : '空聽'}
                             </span>
                           </div>
-                        ))}
+
+                          <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5">
+                            {hoveredWaitPreview.waits.map((w) => (
+                              <div
+                                key={w.tile}
+                                className={`flex flex-col items-center gap-0.5 rounded-lg sm:rounded-xl px-1.5 sm:px-2 py-1 border min-w-[44px] sm:min-w-[54px] ${
+                                  w.remaining === 0
+                                    ? 'bg-rose-950/45 border-rose-400/35 opacity-75'
+                                    : 'bg-black/45 border-white/12'
+                                }`}
+                              >
+                                <MahjongTile
+                                  tile={w.tile}
+                                  size={isCompactTable ? 'xxs' : 'xs'}
+                                  variant="flat"
+                                  highlighted={w.previouslyDiscarded || w.remaining === 0 ? 'danger' : 'none'}
+                                />
+                                <span
+                                  className={`font-mono-num text-[10px] sm:text-[11px] font-black leading-none mt-0.5 ${
+                                    w.previouslyDiscarded || w.remaining === 0
+                                      ? 'text-rose-300'
+                                      : w.remaining >= 3
+                                        ? 'text-emerald-300'
+                                        : 'text-amber-200'
+                                  }`}
+                                >
+                                  {w.previouslyDiscarded ? '曾打' : `剩${w.remaining}`}
+                                </span>
+                                <span className="font-mono-num text-[8px] sm:text-[9px] text-emerald-100/70 leading-none">
+                                  {w.ronFaan === w.selfDrawFaan
+                                    ? `${w.ronFaan}番`
+                                    : `${w.ronFaan}/${w.selfDrawFaan}番`}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
                       </div>
-                    </div>
+                    )}
+
+                    {/* 2. Floating Majsoul Action Buttons (Claim / Hu / Kong / Ting) */}
+                    {((gameState.phase === 'await_claim' && gameState.pendingClaim) ||
+                      (isHumanTurn && (canSelfHu || selfKongs.length > 0 || (tingCandidates.length > 0 && !human.declaredTing)))) && (
+                      <div className="pointer-events-auto w-full flex flex-wrap items-center justify-center sm:justify-end gap-1.5 sm:gap-2">
+                        {gameState.phase === 'await_claim' && gameState.pendingClaim && (
+                          <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 rounded-xl sm:rounded-2xl bg-slate-950/92 border-2 border-amber-400/75 px-2.5 sm:px-3.5 py-1.5 sm:py-2 shadow-[0_10px_32px_rgba(0,0,0,0.85)] backdrop-blur-md">
+                            <div className="flex items-center gap-1.5 pr-2 border-r border-white/15">
+                              <MahjongTile tile={gameState.pendingClaim.tile} size={isCompactTable ? 'xxs' : 'xs'} variant="flat" highlighted="drawn" />
+                              <div className="text-[10px] sm:text-[11px] leading-tight">
+                                <div className="text-amber-300 font-black">
+                                  {AVATAR_META[gameState.pendingClaim.discarder].shortName}
+                                  {gameState.pendingClaim.isQiangGang ? '加槓' : '打出'}
+                                </div>
+                                <div className="text-white font-bold">{TILE_SHORT_ZH[gameState.pendingClaim.tile]}</div>
+                              </div>
+                            </div>
+
+                            {gameState.pendingClaim.canHu && (
+                              <button
+                                type="button"
+                                onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'hu'))}
+                                className="px-4 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 text-slate-950 font-black text-sm sm:text-base shadow-[0_0_24px_rgba(251,191,36,0.75)] hover:brightness-110 cursor-pointer animate-pulse"
+                              >
+                                食糊！
+                              </button>
+                            )}
+                            {gameState.pendingClaim.canMingKong && (
+                              <button
+                                type="button"
+                                onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'ming_kong'))}
+                                className="px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-gradient-to-b from-purple-400 to-purple-600 text-white font-black text-xs sm:text-sm shadow-lg hover:brightness-110 cursor-pointer"
+                              >
+                                槓
+                              </button>
+                            )}
+                            {gameState.pendingClaim.canPung && (
+                              <button
+                                type="button"
+                                onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'pung'))}
+                                className="px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950 font-black text-xs sm:text-sm shadow-lg hover:brightness-110 cursor-pointer"
+                              >
+                                碰
+                              </button>
+                            )}
+                            {gameState.pendingClaim.chowOptions.map((c, ci) => (
+                              <button
+                                key={ci}
+                                type="button"
+                                onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'chow', c))}
+                                className="px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-gradient-to-b from-cyan-400 to-teal-600 text-slate-950 font-black text-xs sm:text-sm shadow-lg hover:brightness-110 cursor-pointer"
+                              >
+                                上 {c.map((x) => TILE_SHORT_ZH[x]).join('')}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => setGameState((prev) => resolveHumanClaim(prev, 'pass'))}
+                              className="px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-white/10 border border-white/25 text-slate-100 font-bold text-xs sm:text-sm hover:bg-white/20 cursor-pointer"
+                            >
+                              過
+                            </button>
+                          </div>
+                        )}
+
+                        {isHumanTurn && (
+                          <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+                            {canSelfHu && (
+                              <button
+                                type="button"
+                                onClick={() => setGameState((prev) => executeSelfDrawHu(prev, 0))}
+                                className="px-5 sm:px-6 py-1.5 sm:py-2.5 rounded-xl sm:rounded-2xl bg-gradient-to-b from-amber-300 via-amber-400 to-orange-500 text-slate-950 font-black text-sm sm:text-base shadow-[0_0_28px_rgba(251,191,36,0.85)] hover:brightness-110 cursor-pointer animate-bounce"
+                              >
+                                🏆 自摸！
+                              </button>
+                            )}
+                            {selfKongs.map((k) => (
+                              <button
+                                key={`${k.kind}-${k.tile}`}
+                                type="button"
+                                onClick={() => setGameState((prev) => executeSelfKong(prev, 0, k.kind, k.tile))}
+                                className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-gradient-to-b from-purple-400 to-indigo-600 text-white font-black text-xs sm:text-sm shadow-lg border border-purple-200/40 hover:brightness-110 cursor-pointer"
+                              >
+                                {k.kind === 'an_kong'
+                                  ? `暗槓 ${TILE_SHORT_ZH[k.tile]} (+${config.enableInstantCash ? '15' : '2番'})`
+                                  : `加槓 ${TILE_SHORT_ZH[k.tile]}`}
+                              </button>
+                            ))}
+                            {tingCandidates.length > 0 && !human.declaredTing && (
+                              <button
+                                type="button"
+                                onClick={() => setTingMode((v) => !v)}
+                                className={`inline-flex items-center gap-1 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-black shadow-lg border cursor-pointer transition ${
+                                  tingMode
+                                    ? 'bg-rose-500 text-white border-rose-200'
+                                    : 'bg-gradient-to-b from-rose-500 to-red-700 text-amber-100 border-amber-300/60 hover:brightness-110'
+                                }`}
+                              >
+                                <BellRing className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                                {tingMode ? '取消報聽' : '聽牌 (+5番)'}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 3. Touch 2-Tap Discard Confirmation Strip (floats cleanly without shifting hand tiles!) */}
+                    {twoTapDiscard && isHumanTurn && !isSwapSelecting && selectedDiscard && (() => {
+                      const evInfo = coachEnabled ? evalByTile.get(selectedDiscard.tile) : undefined;
+                      return (
+                        <div className="pointer-events-auto w-full flex items-center justify-between gap-2 rounded-xl bg-slate-950/95 border border-amber-400/75 px-2.5 py-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.85)] backdrop-blur-md">
+                          <div className="flex items-center gap-2 min-w-0 text-xs">
+                            <span className="font-black text-amber-300 whitespace-nowrap">
+                              已選 {TILE_SHORT_ZH[selectedDiscard.tile]}
+                            </span>
+                            {evInfo && (
+                              <span className="font-mono-num text-[11px] text-emerald-200/90 truncate">
+                                EV {evInfo.ev.toFixed(1)} · 危{evInfo.danger}%
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedDiscard(null)}
+                              className="px-2.5 py-1 rounded-lg bg-white/10 text-emerald-100/80 text-xs font-bold cursor-pointer"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDiscardClick(selectedDiscard.tile)}
+                              className="px-3.5 py-1 rounded-lg bg-gradient-to-r from-amber-300 to-amber-500 text-slate-950 text-xs font-black shadow cursor-pointer"
+                            >
+                              {tingMode ? '宣告聽牌切出' : `切出 ${TILE_SHORT_ZH[selectedDiscard.tile]}`}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
 
